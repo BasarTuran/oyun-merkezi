@@ -17,6 +17,7 @@ ICE = "#f3f7ff"
 MUTED = "#a5afc2"
 BLUE = "#a6edff"
 PANEL = "#152034"
+EDGE_SCALE = 4
 PLATFORM_COLORS = {
     "Steam": "#72c9ff", "Epic": "#ceb3ff", "Xbox": "#8ce2af",
     "GOG": "#f4a8dc", "Ubisoft": "#a9b7ff", "Yerel": "#ffcf99",
@@ -29,6 +30,16 @@ def font(size, weight="normal"):
 
 def trim(text, limit):
     return text if len(text) <= limit else text[:limit - 1].rstrip() + "…"
+
+
+def rounded_surface(size, radius, fill="", outline="", line_width=1):
+    width, height = (value * EDGE_SCALE for value in size)
+    surface = artwork.Image.new("RGBA", (width, height))
+    ImageDraw.Draw(surface).rounded_rectangle(
+        (0, 0, width-1, height-1), radius=round(radius * EDGE_SCALE),
+        fill=fill or None, outline=outline or None, width=max(1, round(line_width * EDGE_SCALE)),
+    )
+    return surface.resize(size, artwork.Image.Resampling.LANCZOS)
 
 
 class ConsoleView:
@@ -55,6 +66,8 @@ class ConsoleView:
         self.hovered = None
         self.art = {}
         self.photos = OrderedDict()
+        self.shapes = OrderedDict()
+        self.frame_shapes = []
         self.requested = set()
         self.results = queue.SimpleQueue()
         self.pool = ThreadPoolExecutor(max_workers=5, thread_name_prefix="oyun-gorseli")
@@ -129,9 +142,7 @@ class ConsoleView:
                 image = artwork.dim(image, lambda _: .43, lambda y: abs(y-.5)*1.05)
                 cover.thumbnail((width, height), artwork.Image.Resampling.LANCZOS)
                 image.paste(cover, ((width-cover.width)//2, (height-cover.height)//2))
-        mask = artwork.Image.new("L", (2*width, 2*height))
-        ImageDraw.Draw(mask).rounded_rectangle((0, 0, 2*width-1, 2*height-1), radius=28, fill=255)
-        image.putalpha(mask.resize(size, artwork.Image.Resampling.LANCZOS))
+        image.putalpha(rounded_surface(size, 14, fill=ICE).getchannel("A"))
         return image
 
     def register(self, key, command):
@@ -176,10 +187,18 @@ class ConsoleView:
                                        anchor=anchor, **kw)
 
     def round_box(self, x, y, w, h, r, fill, outline="", width=1, tags=()):
-        coords = (x+r, y, x+w-r, y, x+w, y, x+w, y+r, x+w, y+h-r, x+w,
-                  y+h, x+w-r, y+h, x+r, y+h, x, y+h, x, y+h-r, x, y+r, x, y)
-        return self.canvas.create_polygon(coords, smooth=True, splinesteps=12, fill=fill,
-                                          outline=outline, width=width, tags=tags)
+        size = round(w), round(h)
+        key = size, r, fill, outline, width
+        photo = self.shapes.get(key)
+        if photo is None:
+            shape = rounded_surface(size, r, fill, outline, width)
+            photo = artwork.ImageTk.PhotoImage(shape, master=self.canvas)
+            self.shapes[key] = photo
+            if len(self.shapes) > 96:
+                self.shapes.popitem(last=False)
+        self.shapes.move_to_end(key)
+        self.frame_shapes.append(photo)
+        return self.canvas.create_image(round(x), round(y), image=photo, anchor="nw", tags=tags)
 
     def icon(self, name, x, y, color, tags):
         canvas = self.canvas
@@ -253,6 +272,7 @@ class ConsoleView:
             return
         searching = canvas.focus_displayof() is self.search
         canvas.delete("all")
+        self.frame_shapes.clear()
         self.actions.clear()
         self.focus_options.clear()
         self.card_glows.clear()
@@ -334,9 +354,8 @@ class ConsoleView:
         tags = self.register(key, command)
         focused = self.focused(key)
         fill, color = (ICE, NIGHT) if focused else ("#142034", ICE)
-        self.canvas.create_oval(x-radius, y-radius, x+radius, y+radius,
-                                fill=fill, outline="#5c7089" if not focused else ICE,
-                                width=2 if focused else 1, tags=tags)
+        self.round_box(x-radius, y-radius, radius*2, radius*2, radius, fill,
+                       ICE if focused else "#5c7089", width=2 if focused else 1, tags=tags)
         if mark:
             self.text(x, y, mark, 20, color, anchor="center", tags=tags)
         else:
@@ -383,7 +402,7 @@ class ConsoleView:
                        "A": ("A", "#92efac"), "B": ("B", "#ffa5ae"),
                        "X": ("X", "#9ad5ff"), "Y": ("Y", "#ffe2a1")}
             glyph, tone = legends[key]
-            c.create_oval(x, y-10, x+20, y+10, fill="#16243a", outline=tone, width=1)
+            self.round_box(x, y-10, 20, 20, 10, "#16243a", tone)
             self.text(x+10, y, glyph, 14 if ps else 12, tone, "bold", "center")
             return 20
         if key in ("up", "direction"):
@@ -425,7 +444,7 @@ class ConsoleView:
         state = "Yüklü" if game.installed else "Ücretsiz" if self.app.section == "Mağaza" else "Yüklü değil"
         self.text(x, kicker_y, game.platform.upper(), 14 if narrow else 17, color, "bold")
         offset = x+round(len(game.platform)*(8.2 if narrow else 10))+18
-        self.canvas.create_oval(offset-2, kicker_y-2, offset+2, kicker_y+2, fill=MUTED, outline="")
+        self.round_box(offset-2, kicker_y-2, 4, 4, 2, MUTED)
         self.text(offset+12, kicker_y, state, 14 if narrow else 16, MUTED)
 
         bottom = rail_y-73
