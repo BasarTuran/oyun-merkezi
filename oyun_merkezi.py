@@ -153,7 +153,7 @@ class Library:
         self.next_genre_lookup = 0
         self.focus_row = "games"
         self.focus_keys = {"toolbar": "close", "sections": "section:Kütüphane",
-                           "filters": "browse-groups", "games": ""}
+                           "filters": "browse-groups", "platforms": "sidebar:Steam", "games": ""}
         self.overlay = ""
         self.overlay_index = 0
         self.overlay_stack = []
@@ -435,7 +435,7 @@ class Library:
             self.group = name
             self.visible = self.groups[name]
             self.index = 0
-            self.view.first = 0
+            self.view.grid_top_row = 0
             self.view.draw()
 
     def shift_group(self, step):
@@ -445,9 +445,14 @@ class Library:
             self.select_group(names[(names.index(self.group)+step) % len(names)])
 
     def active_platform(self):
+        if self.platform != "Tümü":
+            return self.platform
         if self.group_mode == "Platform" and self.group:
             return self.group
         return self.platform
+
+    def sidebar_platforms(self):
+        return PLATFORMS if self.group_mode == "Tür" else PLATFORMS[1:]
 
     def quick_platforms(self):
         current = self.active_platform()
@@ -456,12 +461,12 @@ class Library:
                     or (name == "Tümü" and self.group_mode == "Tür"))]
 
     def switch_platform(self, platform):
-        if self.group_mode == "Platform" and self.platform_counts.get(platform):
-            self.platform = "Tümü"
-            self.group = platform
+        if self.platform != platform or self.active_platform() != platform:
+            self.platform = platform
+            self.group = ""
+            self.view.grid_top_row = 0
+            self.focus_keys["platforms"] = "sidebar:" + platform
             self.apply_filter()
-        else:
-            self.select_platform(platform)
 
     def shift_platform(self, step):
         names = self.quick_platforms()
@@ -487,8 +492,21 @@ class Library:
             self.index = index
             self.view.draw()
 
-    def move(self, step):
-        self.choose(self.index + step)
+    def scroll_games(self, step):
+        if not self.visible or self.overlay:
+            return
+        cols = self.view.grid_columns
+        row = self.index // cols
+        last_row = (len(self.visible)-1) // cols
+        next_row = min(last_row, max(0, row+step))
+        if next_row != row:
+            self.focus_row = "games"
+            self.choose(next_row*cols + self.index % cols)
+
+    def focus_platforms(self):
+        self.focus_row = "platforms"
+        self.focus_keys["platforms"] = "sidebar:" + self.active_platform()
+        self.view.draw()
 
     def navigate(self, direction):
         if self.overlay:
@@ -501,15 +519,41 @@ class Library:
                 self.overlay_index = (self.overlay_index+step) % len(items)
                 self.view.draw()
             return
+        if self.focus_row == "platforms":
+            if direction == "right":
+                self.focus_row = "games"
+            elif direction in ("up", "down"):
+                options = self.view.focus_options.get("platforms", ())
+                if not options:
+                    return
+                current = self.focus_keys["platforms"]
+                index = options.index(current) if current in options else 0
+                if direction == "up" and index == 0:
+                    self.focus_row = "sections"
+                else:
+                    step = -1 if direction == "up" else 1
+                    self.focus_keys["platforms"] = options[min(len(options)-1, index+step)]
+            self.view.draw()
+            return
+        if self.focus_row == "games":
+            cols = self.view.grid_columns
+            if direction == "left" and (not self.visible or self.index % cols == 0):
+                self.focus_platforms()
+                return
+            if self.visible:
+                if direction == "down" or (direction == "up" and self.index >= cols):
+                    self.scroll_games(1 if direction == "down" else -1)
+                    return
+                if direction in ("left", "right"):
+                    if direction == "left" or self.index % cols < cols-1:
+                        self.choose(self.index + (-1 if direction == "left" else 1))
+                    return
         if direction in ("up", "down"):
             row = FOCUS_ROWS.index(self.focus_row)
             self.focus_row = FOCUS_ROWS[max(0, min(len(FOCUS_ROWS)-1, row+(-1 if direction == "up" else 1)))]
             self.view.draw()
             return
         step = -1 if direction == "left" else 1
-        if self.focus_row == "games" and self.visible:
-            self.move(step)
-            return
         keys = self.view.focus_options.get(self.focus_row, [])
         if keys:
             current = self.focus_keys[self.focus_row]
@@ -706,8 +750,7 @@ class Library:
         self.select_section(SECTIONS[(SECTIONS.index(self.section)+step) % len(SECTIONS)])
 
     def select_platform(self, platform):
-        self.platform = platform
-        self.apply_filter()
+        self.switch_platform(platform)
 
     def cycle_status(self):
         self.status = STATUSES[(STATUSES.index(self.status)+1) % len(STATUSES)]

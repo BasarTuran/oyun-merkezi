@@ -9,7 +9,7 @@ from pathlib import Path
 from tkinter import font as tkfont
 
 import artwork
-from PIL import ImageDraw, ImageFilter
+from PIL import ImageDraw
 
 
 NIGHT = "#090e1c"
@@ -49,7 +49,7 @@ class ConsoleView:
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", self.resize)
         self.canvas.bind("<Button-1>", self.click)
-        self.canvas.bind("<MouseWheel>", lambda event: app.move(-1 if event.delta > 0 else 1))
+        self.canvas.bind("<MouseWheel>", lambda event: app.scroll_games(-1 if event.delta > 0 else 1))
         self.canvas.bind("<Motion>", self.hover)
         self.search = tk.Entry(self.canvas, textvariable=app.search, bg="#14233a", fg=ICE,
                                insertbackground=ICE, relief="flat", bd=0, font=font(15))
@@ -72,7 +72,9 @@ class ConsoleView:
         self.requested = set()
         self.results = queue.SimpleQueue()
         self.pool = ThreadPoolExecutor(max_workers=5, thread_name_prefix="oyun-gorseli")
-        self.first = 0
+        self.grid_columns = 1
+        self.grid_top_row = 0
+        self.grid_rows_visible = 1
         self.last_click = ("", 0.0)
 
     def resize(self, _):
@@ -115,15 +117,16 @@ class ConsoleView:
         key = (path, int(width), int(height), kind)
         if key not in self.photos:
             try:
-                focus = (0.57, 0.43) if kind == "hero" else (0.5, 0.28)
-                image = (self.poster_image(path, key[1:3]) if kind == "card"
-                         else artwork.fitted(path, key[1:3], focus))
+                focus = (0.57, 0.43) if kind == "hero" else (0.5, 0.34)
+                image = artwork.fitted(path, key[1:3], focus)
                 if kind == "hero":
                     image = artwork.dim(
                         image,
-                        lambda x: max(.04, .97 - .98*x**1.15),
+                        lambda x: max(.04, .98 - .99*x**1.31),
                         lambda y: max(.92*max(0, 1-y/.18)**1.5, min(1, max(0, (y-.37)/.41)**1.34)),
                     )
+                elif kind == "tile":
+                    image.putalpha(rounded_surface(key[1:3], 11, fill=ICE).getchannel("A"))
                 self.photos[key] = artwork.ImageTk.PhotoImage(image, master=self.canvas)
             except (OSError, ValueError):
                 return None
@@ -131,20 +134,6 @@ class ConsoleView:
                 self.photos.popitem(last=False)
         self.photos.move_to_end(key)
         return self.photos[key]
-
-    def poster_image(self, path, size):
-        width, height = size
-        with artwork.Image.open(path) as source:
-            cover = source.convert("RGB")
-            image = artwork.ImageOps.fit(cover, size, artwork.Image.Resampling.LANCZOS,
-                                         centering=(0.5, 0.20))
-            if cover.width > cover.height:
-                image = image.filter(ImageFilter.GaussianBlur(radius=max(8, width//7)))
-                image = artwork.dim(image, lambda _: .43, lambda y: abs(y-.5)*1.05)
-                cover.thumbnail((width, height), artwork.Image.Resampling.LANCZOS)
-                image.paste(cover, ((width-cover.width)//2, (height-cover.height)//2))
-        image.putalpha(rounded_surface(size, 14, fill=ICE).getchannel("A"))
-        return image
 
     def register(self, key, command):
         self.actions[key] = command
@@ -311,16 +300,20 @@ class ConsoleView:
             return
 
         self.draw_backdrop(game, width, height)
-        card_height = int(min(296, max(109, height*(.22 if height < 650 else .257))))
-        rail_y = height-dock-42-card_height
-        self.draw_header(width, height, margin)
+        sidebar_width = min(214, max(132, round(width*.15)))
+        content_left = margin+sidebar_width+(22 if width < 960 else 39)
+        content_right = width-margin
+        content_bottom = height-dock-15
+        grid_top = min(content_bottom-124, max(273, round(height*(.50 if height < 650 else .465))))
+        self.draw_header(width, height, margin, content_left)
+        self.draw_sidebar(margin, sidebar_width, height, dock)
         if searching and self.app.search_shown and not self.app.overlay:
             self.search.focus_set()
         if game:
-            self.draw_feature(game, margin, width, rail_y)
-            self.draw_shelf(margin, width, rail_y, card_height)
+            self.draw_feature(game, content_left, content_right, grid_top)
+            self.draw_library(content_left, content_right, grid_top, content_bottom)
         else:
-            self.draw_empty(margin, width, height)
+            self.draw_empty(content_left, content_right, height)
         if self.app.overlay:
             self.draw_panel(width, height, dock)
             self.draw_dock(margin, height, width, dock,
@@ -335,7 +328,7 @@ class ConsoleView:
         if backdrop:
             self.canvas.create_image(0, 0, image=backdrop, anchor="nw")
 
-    def draw_header(self, width, height, margin):
+    def draw_header(self, width, height, margin, content_left):
         c = self.canvas
         compact = width < 960
         y = 40 if height < 650 else 52
@@ -367,10 +360,10 @@ class ConsoleView:
                                                  ("close", self.app.root.destroy))):
             self.circle_control(key, width-margin-16-40*(2-index), y, command, radius=16)
         if self.app.search_shown and not self.app.overlay:
-            search_w = min(330, width-2*margin)
-            self.round_box(margin, y+35, search_w, 39, 12, "#14233a", "#668ca9")
-            self.icon("search", margin+18, y+54, MUTED, ())
-            c.create_window(margin+35, y+54, window=self.search,
+            search_w = min(330, width-content_left-margin)
+            self.round_box(content_left, y+35, search_w, 39, 12, "#14233a", "#668ca9")
+            self.icon("search", content_left+18, y+54, MUTED, ())
+            c.create_window(content_left+35, y+54, window=self.search,
                             width=search_w-48, height=29, anchor="w")
 
     def circle_control(self, key, x, y, command, *, glyph=None, radius=20, mark=""):
@@ -409,7 +402,7 @@ class ConsoleView:
             active_label = {"search": "Ara", "menu": "Menü", "close": "Kapat"}.get(
                 self.app.focus_keys["toolbar"], active_label,
             )
-        hints = [("A", active_label), ("B", "Geri"), ("Y", "Ayrıntılar")]
+        hints = [("A", active_label), ("B", "Geri"), ("direction", "Gezin"), ("Y", "Ayrıntılar")]
         if width >= 900:
             hints.append(("X", "Favori"))
         hints.extend((("LB", ""), ("RB", "Sekme"), ("LT", ""), ("RT", "Platform"), ("menu", "Menü")))
@@ -457,10 +450,11 @@ class ConsoleView:
         self.text(x+45, top+height/2, caption, 16 if height < 45 else 18, color, "bold", tags=tags)
         return width
 
-    def draw_feature(self, game, x, width, rail_y):
-        narrow = width < 960 or rail_y < 350
+    def draw_feature(self, game, x, right, rail_y):
+        width = right-x
+        narrow = width < 680 or rail_y < 350
         height = self.canvas.winfo_height()
-        kicker_y = max(99, min(round(height*.167), rail_y-167))
+        kicker_y = max(94 if narrow else 103, min(round(height*.12), rail_y-167))
         if self.app.search_shown:
             kicker_y = max(kicker_y, (40 if height < 650 else 52)+88)
         color = PLATFORM_COLORS[game.platform]
@@ -470,13 +464,13 @@ class ConsoleView:
         self.round_box(offset-2, kicker_y-2, 4, 4, 2, MUTED)
         self.text(offset+12, kicker_y, state, 14 if narrow else 16, MUTED)
 
-        bottom = rail_y-(53 if narrow else 73)
-        control_height = 39 if narrow else 50
+        bottom = rail_y-(48 if narrow else 54)
+        control_height = 36 if narrow else 48
         title_y = kicker_y+15
-        title_size = min(91, max(32, round(width*.061)), max(29, round((bottom-title_y)*.51)))
+        title_size = min(77, max(32, round(width*.068)), max(28, round((bottom-title_y)*.51)))
         if height < 650:
             title_size = min(title_size, 40)
-        title_width = round(width*(.68 if narrow else .57))
+        title_width = round(width*(.96 if narrow else .72))
         item = self.text(x-2, title_y, trim(game.title, 77), title_size, ICE, "bold", "nw",
                          width=title_width)
         while self.canvas.bbox(item)[3] > bottom-control_height-5 and title_size > 28:
@@ -489,7 +483,7 @@ class ConsoleView:
         meta_size, body_size = (13, 14) if narrow else (15, 18)
         step = 18 if narrow else 25
         action_limit = bottom-control_height
-        text_width = min(title_width, round(width*(.59 if narrow else .49)))
+        text_width = round(title_width*(.98 if narrow else .94))
         summary = details.summary if details and details.summary else ""
         if details and action_limit-y >= step*2:
             expected = {"Steam": "Steam", "Epic": "Epic Games Store", "Xbox": "Microsoft Store", "GOG": "GOG"}
@@ -524,7 +518,8 @@ class ConsoleView:
         mark = "★" if self.app.is_favorite(game) else "☆"
         self.circle_control("favorite", x+size+3*radius+22, center_y, self.app.favorite, radius=radius, mark=mark)
 
-    def draw_empty(self, x, width, height):
+    def draw_empty(self, x, right, height):
+        width = right-x
         section = self.app.section
         options = []
         if section == "Kurulabilir":
@@ -556,81 +551,110 @@ class ConsoleView:
             options = [("manual-add", "Oyun ekle", self.app.add_dialog)]
         options.append(("empty-filters", "Filtreler", lambda: self.app.show_overlay("filters")))
         y = height*.37
-        self.text(x, y, title, min(55, width*.063), weight="bold")
-        self.text(x, y+49, description, 17, MUTED, width=width-x*2)
+        self.text(x, y, title, min(55, width*.077), weight="bold")
+        self.text(x, y+49, description, 17, MUTED, width=width)
         self.focus_options["games"] = [key for key, _, _ in options]
         self.focus_options["filters"] = ["empty-filters"]
-        item_x = x
+        item_x, item_y = x, y+83
         for index, (key, caption, action) in enumerate(options):
-            box = self.play_control(key, item_x, y+83, caption, action, active=index == 0, height=40)
+            if item_x + max(122, len(caption)*10+58) > right:
+                item_x, item_y = x, item_y+49
+            box = self.play_control(key, item_x, item_y, caption, action, active=index == 0, height=40)
             item_x += box+12
-        self.draw_platforms(width, x, y+165)
 
-    def draw_shelf(self, margin, width, y, height):
+    def draw_sidebar(self, x, width, height, dock):
+        top = 80 if height < 650 else 96
+        bottom = height-dock-15
+        self.round_box(x, top, width, bottom-top, 17, "#0e1727", "#2e405b")
+        inset = 12 if width < 160 else 17
+        self.text(x+inset, top+26, "Platformlar", 14 if width < 160 else 17, MUTED, "bold")
+        platforms = self.app.sidebar_platforms()
+        focus = ["sidebar:" + platform for platform in platforms] + ["sidebar-filters"]
+        self.focus_options["platforms"] = focus
+        gap = 38 if height < 650 else 46
+        active = self.app.active_platform()
+        for index, platform in enumerate(platforms):
+            top_row = top+49+index*gap
+            key = "sidebar:"+platform
+            tags = self.register(key, lambda platform=platform: self.app.switch_platform(platform))
+            focused = self.focused(key)
+            selected = platform == active
+            if selected or focused:
+                self.round_box(x+6, top_row, width-12, gap-6, 9, "#263752" if focused else "#182a42",
+                               BLUE if focused else "", width=1.8 if focused else 1, tags=tags)
+                if selected:
+                    self.round_box(x+7, top_row+8, 3, gap-22, 1.5, BLUE, tags=tags)
+            else:
+                self.canvas.create_rectangle(x+6, top_row, x+width-6, top_row+gap-6,
+                                             fill="#0e1727", outline="", tags=tags)
+            name = {"Epic": "Epic Games", "Yerel": "Yerel oyunlar"}.get(platform, platform)
+            count = sum(self.app.platform_counts.values()) if platform == "Tümü" else self.app.platform_counts.get(platform, 0)
+            size = 13 if width < 160 else 16
+            count_color = "#c4d6f2" if count else "#72819d"
+            self.text(x+inset, top_row+(gap-6)/2, name, size, ICE if selected or focused else "#a5afc2",
+                      "bold" if selected else "normal", tags=tags)
+            self.text(x+width-inset, top_row+(gap-6)/2, str(count) if count else "–", 12,
+                      count_color, anchor="e", tags=tags)
+        footer_y = bottom-26
+        self.canvas.create_line(x+inset, footer_y-22, x+width-inset, footer_y-22, fill="#26364e")
+        key = "sidebar-filters"
+        tags = self.register(key, lambda: self.app.show_overlay("filters"))
+        if self.focused(key):
+            self.round_box(x+6, footer_y-16, width-12, 32, 9, "#263752", BLUE, tags=tags)
+        self.icon("settings", x+inset+6, footer_y, BLUE, tags)
+        self.text(x+inset+22, footer_y, "Filtreler", 14, ICE, tags=tags)
+
+    def draw_library(self, x, right, y, bottom):
         games, selected = self.app.visible, self.app.index
-        heading_y = y-46
-        heading = self.app.group
-        tags = self.register("browse-groups", lambda: self.app.show_overlay("groups"))
+        width, area = right-x, bottom-y
+        heading_y = y-30
         focus = self.focus_options["filters"]
-        focus.extend(("browse-groups", "shelf-filters"))
-        title = self.text(margin, heading_y, heading, 26 if width < 960 else 33,
+        focus.append("browse-groups")
+        tags = self.register("browse-groups", lambda: self.app.show_overlay("groups"))
+        heading = "Epic Games" if self.app.group == "Epic" else self.app.group
+        title = self.text(x, heading_y, heading, 23 if width < 760 else 28,
                           BLUE if self.focused("browse-groups") else ICE, "bold", tags=tags)
         end = self.canvas.bbox(title)[2]
         self.icon("caret", end+12, heading_y+3, BLUE, tags)
-        self.text(end+28, heading_y+2, f"{len(games)} oyun", 14, MUTED)
+        self.text(end+27, heading_y+1, f"{len(games)} oyun", 13, MUTED)
 
-        gap = 16 if width < 960 else 24
-        base_width = round(height*2/3)
-        usable = width-2*margin-12
-        count = max(3, min(9, (usable+gap)//(base_width+gap)))
-        controls = width-margin
-        self.circle_control("shelf-filters", controls-17, heading_y, lambda: self.app.show_overlay("filters"),
-                            glyph="settings", radius=17)
-        nav_left = self.draw_platforms(width, margin, heading_y, right=controls-49)
-        if len(games) > count and width >= 1050 and nav_left-end > 125:
-            if selected+1 < len(games):
-                self.circle_control("next", nav_left-30, heading_y, lambda: self.app.move(1), radius=15)
-            if selected:
-                self.circle_control("previous", nav_left-68, heading_y, lambda: self.app.move(-1), radius=15)
-        if selected < self.first or selected >= self.first+count:
-            self.first = max(0, selected-count//2)
-        self.first = min(self.first, max(0, len(games)-count))
-        card_width = min(base_width, (usable-(count-1)*gap)//count)
-        for index in range(self.first, min(len(games), self.first+count)):
+        gap = 12 if width < 700 else 21
+        cols = max(2, min(5, width//(235 if width >= 700 else 215)))
+        if 3 <= len(games) <= 8:
+            cols = min(cols, (len(games)+1)//2)
+        self.grid_columns = cols
+        total_rows = (len(games)+cols-1)//cols
+        desired_height = 90 if self.canvas.winfo_height() < 650 else 152
+        rows = max(1, min(4, area//desired_height, total_rows))
+        self.grid_rows_visible = rows
+        tile_height = min(198, (area-(rows-1)*gap)//rows)
+        pitch = tile_height+gap
+        selected_row = selected//cols
+        if selected_row < self.grid_top_row:
+            self.grid_top_row = selected_row
+        elif selected_row >= self.grid_top_row+rows:
+            self.grid_top_row = selected_row-rows+1
+        self.grid_top_row = min(self.grid_top_row, max(0, total_rows-rows))
+
+        track = 14 if total_rows > rows else 0
+        tile_width = min(412, (width-track-(cols-1)*gap)//cols)
+        if total_rows > rows:
+            bar_x = right-4
+            bar_h = rows*pitch-gap
+            self.round_box(bar_x, y, 4, bar_h, 2, "#293750")
+            thumb_h = max(15, round(bar_h*rows/total_rows))
+            pos = round((bar_h-thumb_h)*self.grid_top_row/(total_rows-rows))
+            self.round_box(bar_x, y+pos, 4, thumb_h, 2, BLUE)
+            self.text(right, heading_y, f"{selected+1} / {len(games)}", 13, MUTED, anchor="e")
+        first = self.grid_top_row*cols
+        stop = min(len(games), first+rows*cols)
+        for index in range(first, stop):
+            row, column = divmod(index-first, cols)
             game = games[index]
             self.request(game)
-            x = margin+6+(index-self.first)*(card_width+gap)
-            self.draw_poster(game, index, index == selected, x, y, card_width, height)
+            self.draw_tile(game, index, index == selected, x+column*(tile_width+gap),
+                           y+row*pitch, tile_width, tile_height)
 
-    def draw_platforms(self, width, margin, y, *, right=None):
-        right = width-margin if right is None else right
-        names = self.app.quick_platforms()
-        active = self.app.active_platform()
-        shown = min(len(names), 2 if width < 940 else 3)
-        selected = names.index(active) if active in names else 0
-        first = max(0, min(selected - shown//2, len(names)-shown))
-        names = names[first:first+shown]
-        slot = 69 if width < 940 else 90
-        left = right-39-slot*shown
-        focus = self.focus_options["filters"]
-        for index, name in enumerate(names):
-            key = "quick-platform:"+name
-            focus.append(key)
-            x = left + index*slot
-            tags = self.register(key, lambda name=name: self.app.switch_platform(name))
-            current = name == active
-            focused = self.focused(key)
-            if focused:
-                self.round_box(x+2, y-15, slot-4, 30, 10, "#203047", "#9edcff", tags=tags)
-            self.text(x+slot/2, y-1, name, 14 if width < 940 else 16,
-                      ICE if current or focused else MUTED, "bold" if current else "normal", "center", tags=tags)
-            if current:
-                self.canvas.create_line(x+slot/2-10, y+12, x+slot/2+10, y+12, fill=BLUE,
-                                        width=2, capstyle="round", tags=tags)
-        focus.append("platform-switch")
-        self.circle_control("platform-switch", right-17, y,
-                            lambda: self.app.show_overlay("platform-switch"), glyph="groups", radius=16)
-        return left
 
     def draw_panel(self, width, height, dock):
         c = self.canvas
@@ -767,44 +791,45 @@ class ConsoleView:
                 x += size
 
 
-    def draw_poster(self, game, index, selected, x, y, width, height):
+    def draw_tile(self, game, index, selected, x, y, width, height):
         c = self.canvas
         key = f"card:{index}"
         tags = self.register(key, lambda: self.launch_card(index))
         edge = PLATFORM_COLORS[game.platform]
         info = self.art.get(game.key)
-        lift = 14 if selected else 0
-        left, top = x-4*bool(lift), y-lift
-        poster_width, poster_height = width+8*bool(lift), height+lift
-        self.round_box(left-2, top+2, poster_width+4, poster_height+4, 15,
-                       "#080d19", tags=tags)
-        photo = self.photo(info.cover if info else None, poster_width, poster_height, "card")
+        compact = height < 124
+        picture_height = height-(29 if compact else 36)
+        self.round_box(x, y, width, height, 13, "#142034", "#2c3c58", tags=tags)
+        photo = self.photo((info.hero or info.cover) if info else None, width-4, picture_height-2, "tile")
         if photo:
-            c.create_image(left, top, image=photo, anchor="nw", tags=tags)
+            c.create_image(x+2, y+2, image=photo, anchor="nw", tags=tags)
         else:
-            self.round_box(left, top, poster_width, poster_height, 14, PANEL, "#3c506e", tags=tags)
+            self.round_box(x+2, y+2, width-4, picture_height-2, 11, PANEL, tags=tags)
             initials = "".join(word[0] for word in game.title.split()[:2]).upper()
-            c.create_line(left+12, top+poster_height-26, left+poster_width-12, top+22,
-                          fill="#334c6b", width=2, tags=tags)
-            self.text(left+poster_width/2, top+poster_height/2, initials, 30, edge, "bold", "center", tags=tags)
+            c.create_line(x+22, y+picture_height-15, x+width-25, y+17, fill="#364f74", width=2, tags=tags)
+            self.text(x+width/2, y+picture_height/2, initials, 23 if compact else 29, edge,
+                      "bold", "center", tags=tags)
         if selected:
             focused = self.app.focus_row == "games"
-            self.round_box(left-4, top-4, poster_width+8, poster_height+8, 17,
-                           "", "#5888a5" if focused else "#435a75", 3, tags)
-            self.round_box(left-1, top-1, poster_width+2, poster_height+2, 14,
-                           "", "#dcfaff" if focused else "#7f94ae", 2, tags)
+            self.round_box(x-3, y-3, width+6, height+6, 16, "",
+                           "#dcfaff" if focused else "#6484a7", 2, tags)
         else:
-            glow = self.round_box(left-1, top-1, poster_width+2, poster_height+2, 14,
-                                  "", BLUE, 2, tags)
+            glow = self.round_box(x-1, y-1, width+2, height+2, 14, "", BLUE, 2, tags)
             self.card_glows[key] = glow
             c.itemconfigure(glow, state="hidden")
+
+        status = ""
+        if not game.installed:
+            status = "Ücretsiz" if self.app.section == "Mağaza" else "Kur"
+        elif self.app.is_favorite(game):
+            status = "★"
+        text_width = width-20-(54 if status else 0)
         title = game.title
-        if self.card_font.measure(title) > width:
-            while title and self.card_font.measure(title.rstrip() + "…") > width:
+        if self.card_font.measure(title) > text_width:
+            while title and self.card_font.measure(title.rstrip() + "…") > text_width:
                 title = title[:-1]
             title = title.rstrip() + "…"
-        self.text(x, y+height+15, title, 14, ICE if selected else "#dce7f8", "bold", tags=tags)
-        sub = "★  " if self.app.is_favorite(game) else ""
-        sub += game.platform if game.installed else (
-            game.platform + " · Ücretsiz" if self.app.section == "Mağaza" else game.platform + " · Kur")
-        self.text(x, y+height+32, sub, 11, edge if selected else MUTED, tags=tags)
+        line_y = y+picture_height+(height-picture_height)/2
+        self.text(x+10, line_y, title, 13 if compact else 16, ICE, "bold", tags=tags)
+        if status:
+            self.text(x+width-11, line_y, status, 11 if compact else 13, edge, anchor="e", tags=tags)
