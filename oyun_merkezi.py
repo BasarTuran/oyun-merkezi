@@ -24,7 +24,9 @@ BG, PANEL, TEXT = "#0c1424", "#172439", "#edf6ff"
 MUTED, ACCENT = "#a6b4cf", "#8ed8ff"
 PLATFORMS = ("Tümü", "Steam", "Epic", "Xbox", "GOG", "Ubisoft", "Yerel")
 STATUSES = ("Hepsi", "Favoriler")
-SECTIONS = ("Kütüphane", "Kurulabilir", "Mağaza")
+HOME = "Ana ekran"
+SECTIONS = (HOME, "Kütüphane", "Kurulabilir", "Mağaza")
+HOME_LIMIT = 4
 FOCUS_ROWS = ("toolbar", "sections", "filters", "games")
 UNCATEGORIZED = "Tür bilgisi yok"
 PENDING_GENRE = "Tür aranıyor"
@@ -152,7 +154,7 @@ class Library:
         self.genre_busy = False
         self.next_genre_lookup = 0
         self.focus_row = "games"
-        self.focus_keys = {"toolbar": "close", "sections": "section:Kütüphane",
+        self.focus_keys = {"toolbar": "close", "sections": "section:" + HOME,
                            "filters": "browse-groups", "platforms": "sidebar:Steam", "games": ""}
         self.overlay = ""
         self.overlay_index = 0
@@ -375,6 +377,9 @@ class Library:
     def apply_filter(self, keep=None):
         term = folded(self.search.get().strip())
         favorites = self.settings.get("favorites", [])
+        if self.section == HOME:
+            self.update_home(keep, favorites)
+            return
         if self.section == "Mağaza":
             known = {(game.platform, folded(game.title)) for game in self.games.values()}
             pool = (game for game in self.discover_games.values()
@@ -400,6 +405,22 @@ class Library:
                                if any(game.key == keep for game in members)), next(iter(self.groups), ""))
         self.visible = self.groups.get(self.group, [])
         self.index = next((index for index, game in enumerate(self.visible) if game.key == keep), 0)
+        self.view.draw()
+
+    def update_home(self, keep, favorites):
+        installed = [game for game in self.games.values() if game.installed]
+        self.platform_counts = {}
+        for game in installed:
+            self.platform_counts[game.platform] = self.platform_counts.get(game.platform, 0)+1
+        recent = {key: rank for rank, key in enumerate(self.settings.get("recent_games", []))}
+        available = (game for game in installed if self.status == "Hepsi" or game.key in favorites)
+        self.visible = sorted(available, key=lambda game: (
+            recent.get(game.key, HOME_LIMIT+8), game.key not in favorites, folded(game.title),
+        ))[:HOME_LIMIT]
+        self.groups = {}
+        self.genre_queue = []
+        self.group = ""
+        self.index = next((i for i, game in enumerate(self.visible) if game.key == keep), 0)
         self.view.draw()
 
     def build_groups(self, games):
@@ -445,6 +466,9 @@ class Library:
             self.select_group(names[(names.index(self.group)+step) % len(names)])
 
     def active_platform(self):
+        if self.section == HOME:
+            game = self.selected()
+            return game.platform if game else "Tümü"
         if self.platform != "Tümü":
             return self.platform
         if self.group_mode == "Platform" and self.group:
@@ -461,6 +485,8 @@ class Library:
                     or (name == "Tümü" and self.group_mode == "Tür"))]
 
     def switch_platform(self, platform):
+        if self.section == HOME:
+            self.select_section("Kütüphane")
         if self.platform != platform or self.active_platform() != platform:
             self.platform = platform
             self.group = ""
@@ -504,6 +530,9 @@ class Library:
             self.choose(next_row*cols + self.index % cols)
 
     def focus_platforms(self):
+        if self.section == HOME:
+            self.show_overlay("platform-switch")
+            return
         self.focus_row = "platforms"
         self.focus_keys["platforms"] = "sidebar:" + self.active_platform()
         self.view.draw()
@@ -516,7 +545,15 @@ class Library:
             items = self.overlay_items()
             if items:
                 step = -1 if direction in ("up", "left") else 1
-                self.overlay_index = (self.overlay_index+step) % len(items)
+                if self.overlay == "menu" and direction in ("up", "down"):
+                    cols = self.view.menu_columns
+                    index = self.overlay_index+step*cols
+                    if 0 <= index < len(items):
+                        self.overlay_index = index
+                    elif step > 0 and index//cols == (len(items)-1)//cols:
+                        self.overlay_index = len(items)-1
+                else:
+                    self.overlay_index = (self.overlay_index+step) % len(items)
                 self.view.draw()
             return
         if self.focus_row == "platforms":
@@ -593,6 +630,8 @@ class Library:
         self.root.iconify()
 
     def open_search(self):
+        if self.section == HOME:
+            self.select_section("Kütüphane")
         self.search_shown = True
         self.view.draw()
         self.search_entry.focus_set()
@@ -644,6 +683,7 @@ class Library:
     def overlay_items(self):
         if self.overlay == "menu":
             return (
+                ("Kütüphane", "", lambda: self.leave_overlay(lambda: self.select_section("Kütüphane"))),
                 ("Platform değiştir", self.active_platform(), lambda: self.show_overlay("platform-switch")),
                 ("Filtreler ve gruplama", "", lambda: self.show_overlay("filters")),
                 ("Platform ayarları", "", lambda: self.leave_overlay(self.settings_dialog)),
@@ -681,7 +721,7 @@ class Library:
             info = self.view.art.get(game.key)
             choices = []
             if action:
-                choices.append((self.game_action_label(game), "", lambda: self.open(action, game.title)))
+                choices.append((self.game_action_label(game), "", lambda: self.run_game(game)))
             if game.folder:
                 choices.append(("Klasörü aç", "", lambda: self.open(Action(game.folder), "Oyun klasörü açıldı.")))
             details = info.details if info else None
@@ -738,6 +778,7 @@ class Library:
             self.section = section
             self.platform, self.status = "Tümü", "Hepsi"
             self.group = ""
+            self.view.grid_top_row = 0
             self.focus_keys["sections"] = "section:" + section
             self.focus_keys["filters"] = "browse-groups"
             self.focus_keys["games"] = ""
@@ -789,11 +830,18 @@ class Library:
 
     def activate(self):
         game = self.selected()
-        if game is None:
-            return
+        if game:
+            self.run_game(game)
+
+    def run_game(self, game):
         action = game.play if game.installed else game.install
-        if action:
-            self.open(action, f"{game.title} · {self.game_action_label(game)}")
+        if action and self.open(action, f"{game.title} · {self.game_action_label(game)}") and game.installed:
+            recent = self.settings.get("recent_games", [])
+            if not recent or recent[0] != game.key:
+                self.settings["recent_games"] = [game.key, *(key for key in recent if key != game.key)][:12]
+                self.save()
+                if self.section == HOME:
+                    self.view.draw()
 
     def game_action_label(self, game):
         if game.installed:

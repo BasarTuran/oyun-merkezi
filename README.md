@@ -14,6 +14,7 @@ py -3 -m pip install -r requirements.txt
 
 ## Kullanım
 
+- **Ana ekran** son açtığın ve favori oyunlarına hızlı erişim sağlar. Seçili oyunun görseli, özeti ve **Oyna** düğmesi burada yer alır.
 - **Kütüphane** yüklü oyunları gösterir. Steam, Epic, Xbox, GOG ve Ubisoft Connect kurulumlarını tarar.
 - **Kurulabilir** bağlı Steam ve Epic hesaplarında veya elle eklenen kayıtlarda bulunan yüklü olmayan oyunları gösterir.
 - **Mağaza** Türkiye bölgesindeki ücretsiz Steam oyunlarını ve aktif Epic tekliflerini gösterir.

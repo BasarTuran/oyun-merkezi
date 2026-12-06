@@ -125,6 +125,7 @@ class ConsoleView:
         self.grid_columns = 1
         self.grid_top_row = 0
         self.grid_rows_visible = 1
+        self.menu_columns = 5
         self.last_click = ("", 0.0)
 
     def resize(self, _):
@@ -167,16 +168,20 @@ class ConsoleView:
         key = (path, int(width), int(height), kind)
         if key not in self.photos:
             try:
-                focus = (0.57, 0.43) if kind == "hero" else (0.5, 0.34)
+                focus = (0.57, 0.43) if kind in ("hero", "home-hero") else (0.5, 0.34)
                 image = artwork.fitted(path, key[1:3], focus)
-                if kind == "hero":
+                if kind in ("hero", "home-hero"):
+                    home = kind == "home-hero"
                     image = artwork.dim(
                         image,
-                        lambda x: max(.04, .98 - .99*x**1.31),
-                        lambda y: max(.92*max(0, 1-y/.18)**1.5, min(1, max(0, (y-.37)/.41)**1.34)),
+                        lambda x: (max(.18, .99 - .81*x**.88) if home
+                                   else max(.04, .98 - .99*x**1.31)),
+                        lambda y: max(.92*max(0, 1-y/.18)**1.5,
+                                      min(1, max(0, (y-(.42 if home else .37))/.41)**1.34)),
                     )
-                elif kind == "tile":
-                    image.putalpha(rounded_surface(key[1:3], 11, fill=ICE).getchannel("A"))
+                elif kind in ("tile", "spotlight"):
+                    radius = 19 if kind == "spotlight" else 11
+                    image.putalpha(rounded_surface(key[1:3], radius, fill=ICE).getchannel("A"))
                 self.photos[key] = artwork.ImageTk.PhotoImage(image, master=self.canvas)
             except (OSError, ValueError):
                 return None
@@ -274,6 +279,19 @@ class ConsoleView:
         if name == "close":
             line(-5, -5, 5, 5)
             line(5, -5, -5, 5)
+        elif name == "power":
+            line(0, -8, 0, -1)
+            canvas.create_arc(x-7, y-6, x+7, y+8, start=130, extent=280, style="arc",
+                              outline=color, width=1.7, tags=tags)
+        elif name == "library":
+            for left, top in ((-7, -7), (1, -7), (-7, 1), (1, 1)):
+                self.round_box(x+left, y+top, 6, 6, 1.3, "", color, tags=tags)
+        elif name == "controller":
+            self.round_box(x-10, y-5, 20, 11, 4, "", color, width=1.5, tags=tags)
+            line(-6, -2, -6, 2)
+            line(-8, 0, -4, 0)
+            self.round_box(x+3, y-1, 2, 2, 1, color, tags=tags)
+            self.round_box(x+6, y+1, 2, 2, 1, color, tags=tags)
         elif name == "minimize":
             line(-6, 3, 6, 3)
         elif name == "screen":
@@ -351,34 +369,170 @@ class ConsoleView:
                            (("A", "Seç"), ("B", "Geri"), ("direction", "Ekran görüntüsü")))
             return
 
-        self.draw_backdrop(game, width, height)
-        sidebar_width = min(218, max(146, round(width*.151)))
-        content_left = margin+sidebar_width+(22 if width < 960 else 39)
-        content_right = width-margin
-        content_bottom = height-dock-15
-        grid_top = min(content_bottom-124, max(273, round(height*(.50 if height < 650 else .465))))
-        self.draw_header(width, height, margin, content_left)
-        self.draw_sidebar(margin, sidebar_width, height, dock)
-        if searching and self.app.search_shown and not self.app.overlay:
-            self.search.focus_set()
-        if game:
-            self.draw_feature(game, content_left, content_right, grid_top)
-            self.draw_library(content_left, content_right, grid_top, content_bottom)
+        home = self.app.section == self.sections[0]
+        self.draw_backdrop(game, width, height, home=home)
+        if home:
+            self.draw_header(width, height, margin, margin)
+            self.draw_home(width, height, margin, dock, game)
         else:
-            self.draw_empty(content_left, content_right, height)
+            sidebar_width = min(218, max(146, round(width*.151)))
+            content_left = margin+sidebar_width+(22 if width < 960 else 39)
+            content_right = width-margin
+            content_bottom = height-dock-15
+            grid_top = min(content_bottom-124, max(273, round(height*(.50 if height < 650 else .465))))
+            self.draw_header(width, height, margin, content_left)
+            self.draw_sidebar(margin, sidebar_width, height, dock)
+            if searching and self.app.search_shown and not self.app.overlay:
+                self.search.focus_set()
+            if game:
+                self.draw_feature(game, content_left, content_right, grid_top)
+                self.draw_library(content_left, content_right, grid_top, content_bottom)
+            else:
+                self.draw_empty(content_left, content_right, height)
         if self.app.overlay:
-            self.draw_panel(width, height, dock)
+            if self.app.overlay == "menu":
+                self.draw_menu(width, height, margin, dock)
+            else:
+                self.draw_panel(width, height, dock)
             self.draw_dock(margin, height, width, dock,
                            (("A", "Seç"), ("B", "Geri"), ("direction", "Gezin")))
         else:
             self.draw_controls(margin, height, width, dock, game)
 
-    def draw_backdrop(self, game, width, height):
+    def draw_backdrop(self, game, width, height, *, home=False):
         info = self.art.get(game.key) if game else None
         path = (info.hero if info else None) or artwork.ASSETS / "gece.png"
-        backdrop = self.photo(path, width, height, "hero")
+        backdrop = self.photo(path, width, height, "home-hero" if home else "hero")
         if backdrop:
             self.canvas.create_image(0, 0, image=backdrop, anchor="nw")
+
+    def draw_home(self, width, height, margin, dock, game):
+        if not game:
+            self.draw_empty(margin, width-margin, height)
+            return
+
+        compact = width < 980 or height < 640
+        cols = 2 if compact else 4
+        rows = (len(self.app.visible)+cols-1)//cols
+        self.grid_columns = cols
+        self.grid_rows_visible = rows
+        self.grid_top_row = 0
+        gap = 12 if compact else 23
+        tile_height = min(132, round(height*.154)) if not compact else min(96, max(66, round(height*.12)))
+        tile_y = height-dock-16-rows*(tile_height+gap)+gap
+        stage_bottom = tile_y-65
+        left_width = width-2*margin
+        accent = PLATFORM_COLORS[game.platform]
+        info = self.art.get(game.key)
+        if not compact and info and (info.cover or info.hero):
+            portrait_height = min(460, round(height*.47), stage_bottom-102)
+            portrait_width = round(portrait_height*.668)
+            portrait_x = width-margin-31-portrait_width
+            portrait_y = max(102, (stage_bottom-portrait_height+91)//2)
+            self.draw_spotlight(info, portrait_x, portrait_y, portrait_width, portrait_height, accent)
+            left_width = portrait_x-margin-43
+        elif not compact:
+            left_width = round(left_width*.65)
+
+        kicker_y = max(100, min(round(height*(.195 if compact else .23)), stage_bottom-133))
+        label = game.platform.upper()
+        if self.app.settings.get("recent_games", [])[:1] == [game.key]:
+            label += "   /   SON AÇILAN"
+        elif self.app.is_favorite(game):
+            label += "   /   FAVORİ"
+        self.round_box(margin, kicker_y-10, 3, 20, 1.5, accent)
+        self.text(margin+13, kicker_y, label, 14 if compact else 16, accent, "bold")
+        title_y = kicker_y+20
+        title_size = min(104, round(width*(.057 if compact else .071)),
+                         max(30, round((stage_bottom-title_y)*.54)))
+        title = self.text(margin-2, title_y, trim(game.title, 78), title_size, ICE, "bold", "nw",
+                          width=left_width)
+        button_h = 38 if compact else 53
+        button_limit = stage_bottom-button_h
+        while self.canvas.bbox(title)[3] > button_limit-3 and title_size > 27:
+            title_size -= 3
+            self.canvas.itemconfigure(title, font=font(title_size, "bold"))
+        text_y = self.canvas.bbox(title)[3]+13
+        if info and info.details.summary and button_limit-text_y >= 23:
+            summary_limit = min(3, (button_limit-text_y-5)//(19 if compact else 24))
+            if summary_limit:
+                lines = self.readable_lines(info.details.summary, left_width, 14 if compact else 18,
+                                            summary_limit)
+                if len(lines) > 1 and len(lines[-1]) <= 6:
+                    before, split, last = lines[-2].rpartition(" ")
+                    if split:
+                        lines[-2] = before
+                        lines[-1] = last+" "+lines[-1]
+                for text in lines:
+                    self.text(margin, text_y, text, 14 if compact else 18, "#dae6f8", anchor="nw")
+                    text_y += 19 if compact else 24
+
+        action_y = min(button_limit, text_y+12)
+        actions = ["play"] if game.play else []
+        self.focus_options["filters"] = actions + ["details", "favorite", "home-library"]
+        play_width = self.play_control("play", margin, action_y, "Oyna",
+                                       self.app.activate if game.play else None, height=button_h)
+        center = action_y+button_h/2
+        self.circle_control("details", margin+play_width+29, center, self.app.details, glyph="info",
+                            radius=16 if compact else 20)
+        mark = "★" if self.app.is_favorite(game) else "☆"
+        self.circle_control("favorite", margin+play_width+(68 if compact else 75), center,
+                            self.app.favorite, radius=16 if compact else 20, mark=mark)
+
+        banner_y = tile_y-31
+        self.text(margin, banner_y, "Hızlı erişim", 23 if compact else 28, ICE, "bold")
+        right = width-margin
+        jump = self.register("home-library", lambda: self.app.select_section("Kütüphane"))
+        focused = self.focused("home-library")
+        if focused:
+            self.round_box(right-178, banner_y-17, 178, 34, 12, "#203047", BLUE, tags=jump)
+        self.text(right-29, banner_y, "Kütüphaneye git", 14 if compact else 16, BLUE,
+                  "bold" if focused else "normal", anchor="e", tags=jump)
+        self.icon("next", right-13, banner_y, BLUE, jump)
+        tile_width = (width-2*margin-(cols-1)*gap)//cols
+        for index, shortcut in enumerate(self.app.visible):
+            row, col = divmod(index, cols)
+            self.request(shortcut)
+            x, y = margin+col*(tile_width+gap), tile_y+row*(tile_height+gap)
+            if compact:
+                self.draw_quick_tile(shortcut, index, x, y, tile_width, tile_height)
+            else:
+                self.draw_tile(shortcut, index, index == self.app.index, x, y, tile_width, tile_height)
+
+    def draw_quick_tile(self, game, index, x, y, width, height):
+        tags = self.register(f"card:{index}", lambda: self.launch_card(index))
+        selected = index == self.app.index and self.app.focus_row == "games"
+        color = PLATFORM_COLORS[game.platform]
+        self.round_box(x, y, width, height, 12, "#17253a" if selected else "#101b2b",
+                       ICE if selected else "#304059", width=2 if selected else 1, tags=tags)
+        thumb_width = min(116, round((height-10)*1.7))
+        info = self.art.get(game.key)
+        if info:
+            thumb = self.photo(info.hero or info.cover, thumb_width, height-10, "tile")
+            if thumb:
+                self.canvas.create_image(x+5, y+5, image=thumb, anchor="nw", tags=tags)
+        label_x = x+thumb_width+15
+        label_width = width-thumb_width-24
+        title = self.readable_lines(game.title, label_width, 13, 1)[0]
+        self.text(label_x, y+height/2-8, title, 13, ICE, "bold", tags=tags)
+        self.text(label_x, y+height/2+11, game.platform, 11, color, tags=tags)
+
+    def draw_spotlight(self, info, x, y, width, height, accent):
+        cover = info.cover
+        if cover and info.hero:
+            try:
+                with artwork.Image.open(cover) as image:
+                    if image.width > image.height:
+                        cover = info.hero
+            except OSError:
+                cover = info.hero
+        photo = self.photo(cover or info.hero, width, height, "spotlight")
+        if not photo:
+            return
+        self.round_box(x+13, y+18, width+10, height+9, 23, "#060c16")
+        self.round_box(x-8, y-8, width+16, height+16, 24, "", tint("#152038", accent, .36), 1)
+        self.canvas.create_image(x, y, image=photo, anchor="nw")
+        self.round_box(x-1, y-1, width+2, height+2, 20, "", tint("#546884", accent, .38), 1)
 
     def draw_header(self, width, height, margin, content_left):
         c = self.canvas
@@ -386,9 +540,10 @@ class ConsoleView:
         y = 40 if height < 650 else 52
         c.create_polygon(margin, y+1, margin+11, y-10, margin+23, y-10, margin+12, y+1, fill=BLUE)
         c.create_polygon(margin+8, y+10, margin+19, y-1, margin+31, y-1, margin+20, y+10, fill=ICE)
-        self.text(margin+42, y, "OYUN MERKEZİ", 15 if compact else 18, ICE, "bold")
+        if width >= 850:
+            self.text(margin+42, y, "OYUN MERKEZİ", 15 if compact else 18, ICE, "bold")
 
-        tab_widths = (110, 108, 75) if compact else (131, 130, 98)
+        tab_widths = (84, 96, 94, 69) if compact else (123, 131, 130, 98)
         start = (width-sum(tab_widths))/2
         self.focus_options["sections"] = ["section:" + section for section in self.sections]
         for section, tab_width in zip(self.sections, tab_widths):
@@ -410,7 +565,8 @@ class ConsoleView:
         for index, (key, command) in enumerate((("search", self.app.open_search),
                                                  ("menu", self.app.quick_menu),
                                                  ("close", self.app.root.destroy))):
-            self.circle_control(key, width-margin-16-40*(2-index), y, command, radius=16)
+            self.circle_control(key, width-margin-16-40*(2-index), y, command, radius=16,
+                                glyph="power" if key == "close" else key)
         if self.app.search_shown and not self.app.overlay:
             search_w = min(330, width-content_left-margin)
             self.round_box(content_left, y+35, search_w, 39, 12, "#14233a", "#668ca9")
@@ -619,9 +775,7 @@ class ConsoleView:
         bottom = height-dock-15
         active = self.app.active_platform()
         accent = PLATFORM_COLORS.get(active, BLUE)
-        size = width, bottom-top
-        self.place_shape(("sidebar", size, accent), x, top, lambda: self.sidebar_surface(size, accent))
-        self.round_box(x, top, width, bottom-top, 18, "", "#31435f")
+        self.canvas.create_line(x+width+9, top+10, x+width+9, bottom, fill="#31435b")
 
         inset = 14 if width < 170 else 18
         self.icon("groups", x+inset+7, top+26, accent, ())
@@ -642,15 +796,6 @@ class ConsoleView:
             self.round_box(x+7, footer_y-16, width-14, 32, 9, "#263752", BLUE, tags=tags)
         self.icon("settings", x+inset+8, footer_y, "#a6c1e1", tags)
         self.text(x+inset+25, footer_y, "Filtreler", 14, "#cfddf2", tags=tags)
-
-    def sidebar_surface(self, size, color):
-        width, height = size
-        strip = artwork.Image.new("RGB", (1, height))
-        strip.putdata([ImageColor.getrgb(tint("#0a1321", color, .10*(1-y/max(1, height-1))**2))
-                       for y in range(height)])
-        image = strip.resize((width, height)).convert("RGBA")
-        image.putalpha(rounded_surface(size, 18, fill=ICE).getchannel("A"))
-        return image
 
     def draw_platform_row(self, platform, x, y, width, height, selected):
         compact = width < 170
@@ -751,17 +896,62 @@ class ConsoleView:
                            y+row*pitch, tile_width, tile_height)
 
 
-    def draw_panel(self, width, height, dock):
-        c = self.canvas
+    def draw_dimmer(self, width, height):
         self.actions.clear()
         self.hover_rings.clear()
         if self.scrim_size != (width, height):
             self.scrim_size = (width, height)
             self.scrim = artwork.ImageTk.PhotoImage(
-                artwork.Image.new("RGBA", self.scrim_size, (2, 5, 12, 145)), master=c,
+                artwork.Image.new("RGBA", self.scrim_size, (2, 5, 12, 153)), master=self.canvas,
             )
-        c.create_image(0, 0, image=self.scrim, anchor="nw",
-                       tags=self.register("panel-dismiss", self.app.back_overlay))
+        self.canvas.create_image(0, 0, image=self.scrim, anchor="nw",
+                                 tags=self.register("panel-dismiss", self.app.back_overlay))
+
+    def draw_menu(self, width, height, margin, dock):
+        self.draw_dimmer(width, height)
+        self.menu_columns = 4 if width < 980 else 5
+        entries = self.app.overlay_items()
+        icons = ("library", "groups", "settings", "settings", "add", "refresh",
+                 "screen", "controller", "minimize", "power")
+        panel_width = min(1010, width-2*margin)
+        left = (width-panel_width)//2
+        cols = self.menu_columns
+        rows = (len(entries)+cols-1)//cols
+        compact = height < 650 or width < 980
+        step_y = 76 if compact else 105
+        panel_h = 72+rows*step_y+12
+        top = height-dock-panel_h-16
+        self.round_box(left, top, panel_width, panel_h, 26, "#111d31", "#435974")
+        self.text(left+27, top+33, "Kontrol merkezi", 23 if compact else 31, ICE, "bold")
+        self.circle_control("menu-back", left+panel_width-30, top+32, self.app.back_overlay,
+                            glyph="close", radius=15)
+        self.canvas.create_line(left+26, top+59, left+panel_width-27, top+59, fill="#293e58")
+        step_x = (panel_width-32)/cols
+        for index, (label, value, _) in enumerate(entries):
+            row, col = divmod(index, cols)
+            cell_x = left+16+col*step_x
+            cell_y = top+72+row*step_y
+            center = cell_x+step_x/2
+            tags = self.register(f"overlay:{index}", lambda index=index: self.app.use_overlay_item(index))
+            focused = index == self.app.overlay_index
+            if focused:
+                self.round_box(cell_x+6, cell_y-3, step_x-12, step_y-9, 15, "#263b56", BLUE, tags=tags)
+            else:
+                self.round_box(cell_x+6, cell_y-3, step_x-12, step_y-9, 15, "", tags=tags)
+            radius = 15 if compact else 20
+            icon_y = cell_y+(18 if compact else 23)
+            self.round_box(center-radius, icon_y-radius, radius*2, radius*2, radius,
+                           ICE if focused else "#1e2f47", tags=tags)
+            self.icon(icons[index], center, icon_y, NIGHT if focused else BLUE, tags)
+            name = "Kapat" if icons[index] == "power" else label
+            self.text(center, cell_y+(47 if compact else 58), name, 12 if compact else 15,
+                      ICE, "bold" if focused else "normal", "center", tags=tags, width=step_x-14)
+            if value and not compact:
+                self.text(center, cell_y+80, value, 12, MUTED, anchor="center", tags=tags)
+
+    def draw_panel(self, width, height, dock):
+        self.draw_dimmer(width, height)
+        c = self.canvas
         panel_width = min(520, max(365, round(width*.42)))
         left = width-panel_width
         c.create_rectangle(left, 0, width, height, fill="#101827", outline="")
