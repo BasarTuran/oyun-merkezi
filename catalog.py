@@ -50,7 +50,8 @@ def epic_offers():
         if not title or not slug or not re.fullmatch(r"[a-zA-Z0-9_-]+", slug):
             continue
         link = "https://store.epicgames.com/tr/p/" + slug
-        games.append(Game("catalog:epic:" + slug, title, "Epic", False, install=Action(link)))
+        games.append(Game("catalog:epic:" + slug, title, "Epic", False, install=Action(link),
+                          store_namespace=offer.get("namespace") or ""))
     return games
 
 

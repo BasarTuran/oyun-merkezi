@@ -1,18 +1,18 @@
 from __future__ import annotations
 
 import hashlib
-import html
 import io
 import json
-import re
 import sys
+import time
 import urllib.parse
 import urllib.request
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from uuid import uuid4
 
 from launcher import DATA, read_json
+from store_details import NATIVE_STORES, StoreDetails, steam, title_key
 
 
 try:
@@ -34,9 +34,7 @@ class Artwork:
     appid: str = ""
     cover: Path | None = None
     hero: Path | None = None
-    description: str = ""
-    release: str = ""
-    developers: tuple[str, ...] = ()
+    details: StoreDetails = StoreDetails()
     genres: tuple[str, ...] = ()
     screenshots: tuple[Path, ...] = ()
 
@@ -53,10 +51,6 @@ def download(url):
 def get_json(path, params):
     url = STEAM_STORE + path + "?" + urllib.parse.urlencode(params)
     return json.loads(download(url))
-
-
-def title_key(title):
-    return re.sub(r"[^\w]+", "", title.replace("™", "").replace("®", "").casefold())
 
 
 def appid_for(game):
@@ -87,6 +81,9 @@ def genre_names(data):
 
 def cached_genres(game):
     metadata = metadata_file(game)
+    native = read_json(metadata.with_suffix(".store.json"), {})
+    if native.get("genres"):
+        return tuple(native["genres"])
     full = read_json(metadata, {}).get("data", {})
     if "genres" in full:
         return genre_names(full)
@@ -125,6 +122,8 @@ def fetch_image(urls, file):
             "shared.steamstatic.com", "shared.cloudflare.steamstatic.com",
             "cdn.akamai.steamstatic.com", "cdn.cloudflare.steamstatic.com",
             "steamcdn-a.akamaihd.net", "shared.akamai.steamstatic.com",
+            "cdn1.epicgames.com", "cdn2.epicgames.com", "cdn2.unrealengine.com",
+            "cdn1.unrealengine.com", "static-assets-prod.epicgames.com",
         }:
             continue
         pending = file.with_suffix(f".{uuid4().hex}.tmp")
@@ -141,16 +140,42 @@ def fetch_image(urls, file):
     return None
 
 
-def load(game):
-    ART_CACHE.mkdir(parents=True, exist_ok=True)
-    metadata = metadata_file(game)
+def save_json(path, data):
+    pending = path.with_suffix(f".{uuid4().hex}.tmp")
+    try:
+        pending.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        pending.replace(path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
+def native_details(game, metadata):
+    provider = NATIVE_STORES.get(game.platform)
+    if not provider:
+        return StoreDetails()
+    path = metadata.with_suffix(".store.json")
+    record = read_json(path, {})
+    saved = StoreDetails(**record) if record else StoreDetails()
+    if record and time.time() - path.stat().st_mtime < 7*24*60*60:
+        return saved
+    try:
+        details = provider(game)
+        if details.source:
+            save_json(path, asdict(details))
+            return details
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return saved
+
+
+def steam_record(game, metadata):
     saved = read_json(metadata, {})
     try:
         appid = saved.get("appid") or appid_for(game)
     except (OSError, ValueError, KeyError, TypeError):
-        return Artwork()
+        return "", {}
     if not appid.isdecimal():
-        return Artwork()
+        return "", {}
     if "data" in saved:
         data = saved["data"]
     else:
@@ -164,24 +189,39 @@ def load(game):
         except (OSError, ValueError, TypeError):
             pass
         if data:
-            metadata.write_text(json.dumps({"appid": appid, "data": data}, ensure_ascii=False), encoding="utf-8")
+            save_json(metadata, {"appid": appid, "data": data})
+    return appid, data
+
+
+def load(game, publish=None):
+    ART_CACHE.mkdir(parents=True, exist_ok=True)
+    metadata = metadata_file(game)
+    native = native_details(game, metadata)
+    if publish and native.source:
+        publish(Artwork(details=native, genres=tuple(native.genres)))
+    appid, data = steam_record(game, metadata)
+    details = native if native.source else steam(appid, data)
+    genres = tuple(native.genres) or genre_names(data)
+    if publish and not native.source and details.source:
+        publish(Artwork(appid=appid, details=details, genres=genres))
+
+    if not appid:
+        cover = fetch_image([native.cover], ART_CACHE / f"{metadata.stem}-magaza-kapak.jpg")
+        hero = fetch_image([native.hero], ART_CACHE / f"{metadata.stem}-magaza-arka.jpg")
+        return Artwork(cover=cover, hero=hero or cover, details=details, genres=genres)
 
     base = f"{STEAM_IMAGES}/{appid}"
     screenshots = [item.get("path_full", "") for item in data.get("screenshots", [])]
-    cover = fetch_image([base + "/library_600x900.jpg", data.get("header_image"), base + "/header.jpg"],
+    cover = fetch_image([base + "/library_600x900.jpg", native.cover, data.get("header_image"), base + "/header.jpg"],
                         ART_CACHE / (appid + "-kapak.jpg"))
     hero = fetch_image([base + "/library_hero.jpg", *screenshots[:2], data.get("background_raw"),
-                        data.get("header_image")], ART_CACHE / (appid + "-arka.jpg"))
+                        native.hero, data.get("header_image")], ART_CACHE / (appid + "-arka.jpg"))
     gallery = []
     for index, url in enumerate(screenshots[:3]):
         screenshot = fetch_image([url], ART_CACHE / f"{appid}-ekran-{index}.jpg")
         if screenshot:
             gallery.append(screenshot)
-    description = html.unescape(re.sub(r"<[^>]+>", " ", data.get("short_description", "")))
-    return Artwork(appid, cover, hero or cover, re.sub(r"\s+", " ", description).strip(),
-                   data.get("release_date", {}).get("date", ""),
-                   tuple(data.get("developers") or ()),
-                   genre_names(data), tuple(gallery))
+    return Artwork(appid, cover, hero or cover, details, genres, tuple(gallery))
 
 
 def fitted(path, size, focus=(0.5, 0.5)):

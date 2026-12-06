@@ -54,6 +54,7 @@ class ConsoleView:
         self.search = tk.Entry(self.canvas, textvariable=app.search, bg="#14233a", fg=ICE,
                                insertbackground=ICE, relief="flat", bd=0, font=font(15))
         self.card_font = tkfont.Font(root=app.root, font=font(14, "bold"))
+        self.text_fonts = {}
         self.note_text = ""
         self.hud = None
         self.hud_limit = 0
@@ -91,7 +92,7 @@ class ConsoleView:
 
     def fetch(self, game):
         try:
-            info = artwork.load(game)
+            info = artwork.load(game, publish=lambda summary: self.results.put((game.key, summary)))
         except (OSError, ValueError, KeyError, TypeError):
             info = artwork.Artwork()
         self.results.put((game.key, info))
@@ -185,6 +186,28 @@ class ConsoleView:
     def text(self, x, y, value, size, color=ICE, weight="normal", anchor="w", **kw):
         return self.canvas.create_text(x, y, text=value, fill=color, font=font(size, weight),
                                        anchor=anchor, **kw)
+
+    def readable_lines(self, text, width, size, limit):
+        if size not in self.text_fonts:
+            self.text_fonts[size] = tkfont.Font(root=self.app.root, font=font(size))
+        measure = self.text_fonts[size].measure
+        lines, line = [], ""
+        for word in text.split():
+            candidate = (line + " " + word).strip()
+            if line and measure(candidate) > width:
+                lines.append(line)
+                line = word
+            else:
+                line = candidate
+        if line:
+            lines.append(line)
+        if len(lines) > limit or (lines and measure(lines[min(limit, len(lines))-1]) > width):
+            lines = lines[:limit]
+            end = lines[-1]
+            while end and measure(end.rstrip() + "…") > width:
+                end = end[:-1]
+            lines[-1] = end.rstrip() + "…"
+        return lines[:limit]
 
     def round_box(self, x, y, w, h, r, fill, outline="", width=1, tags=()):
         size = round(w), round(h)
@@ -288,7 +311,7 @@ class ConsoleView:
             return
 
         self.draw_backdrop(game, width, height)
-        card_height = int(min(296, max(122, height*.266)))
+        card_height = int(min(296, max(109, height*(.22 if height < 650 else .257))))
         rail_y = height-dock-42-card_height
         self.draw_header(width, height, margin)
         if searching and self.app.search_shown and not self.app.overlay:
@@ -389,7 +412,7 @@ class ConsoleView:
         hints = [("A", active_label), ("B", "Geri"), ("Y", "Ayrıntılar")]
         if width >= 900:
             hints.append(("X", "Favori"))
-        hints.extend((("LB", ""), ("RB", "Sekme"), ("LT", ""), ("RT", "Grup"), ("menu", "Menü")))
+        hints.extend((("LB", ""), ("RB", "Sekme"), ("LT", ""), ("RT", "Platform"), ("menu", "Menü")))
         self.draw_dock(margin, height, width, dock, hints, status=True)
 
 
@@ -437,7 +460,7 @@ class ConsoleView:
     def draw_feature(self, game, x, width, rail_y):
         narrow = width < 960 or rail_y < 350
         height = self.canvas.winfo_height()
-        kicker_y = max(109, min(round(height*.224), rail_y-166))
+        kicker_y = max(99, min(round(height*.167), rail_y-167))
         if self.app.search_shown:
             kicker_y = max(kicker_y, (40 if height < 650 else 52)+88)
         color = PLATFORM_COLORS[game.platform]
@@ -447,22 +470,44 @@ class ConsoleView:
         self.round_box(offset-2, kicker_y-2, 4, 4, 2, MUTED)
         self.text(offset+12, kicker_y, state, 14 if narrow else 16, MUTED)
 
-        bottom = rail_y-73
+        bottom = rail_y-(53 if narrow else 73)
         control_height = 39 if narrow else 50
         title_y = kicker_y+15
-        title_size = min(108, max(32, round(width*.068)), max(29, round((bottom-title_y)*.62)))
-        title_width = round(width*(.69 if narrow else .59))
+        title_size = min(91, max(32, round(width*.061)), max(29, round((bottom-title_y)*.51)))
+        if height < 650:
+            title_size = min(title_size, 40)
+        title_width = round(width*(.68 if narrow else .57))
         item = self.text(x-2, title_y, trim(game.title, 77), title_size, ICE, "bold", "nw",
                          width=title_width)
         while self.canvas.bbox(item)[3] > bottom-control_height-5 and title_size > 28:
             title_size -= 3
             self.canvas.itemconfigure(item, font=font(title_size, "bold"))
         title_end = self.canvas.bbox(item)[3]
-        y = min(max(title_end+13, kicker_y+61), bottom-control_height)
+        y = title_end+9
         info = self.art.get(game.key)
-        if info and info.genres and y+27+control_height <= bottom:
-            self.text(x, y+4, "  ·  ".join(info.genres[:2]), 16, MUTED)
-            y += 26
+        details = info.details if info else None
+        meta_size, body_size = (13, 14) if narrow else (15, 18)
+        step = 18 if narrow else 25
+        action_limit = bottom-control_height
+        text_width = min(title_width, round(width*(.59 if narrow else .49)))
+        summary = details.summary if details and details.summary else ""
+        if details and action_limit-y >= step*2:
+            expected = {"Steam": "Steam", "Epic": "Epic Games Store", "Xbox": "Microsoft Store", "GOG": "GOG"}
+            source = f"Kaynak: {details.source}" if details.source and details.source != expected.get(game.platform) else ""
+            tags = (*details.genres[:1], *details.developers[:1], details.release, source)
+            facts = "  ·  ".join(value for value in tags if value)
+            if facts:
+                line = self.readable_lines(facts, text_width, meta_size, 1)[0]
+                self.text(x, y, line, meta_size, "#abd0e9", anchor="nw")
+                y += step
+        remaining = min(3, max(0, (action_limit-y-8)//step))
+        if remaining and (summary or info is None):
+            summary = summary or "Mağaza bilgileri yükleniyor…"
+            lines = self.readable_lines(summary, text_width, body_size, remaining)
+            for line in lines:
+                self.text(x, y, line, body_size, "#dce6f5", anchor="nw")
+                y += step
+        y = min(max(y+9, kicker_y+59), action_limit)
 
         action = game.play if game.installed else game.install
         focus = []
@@ -519,6 +564,7 @@ class ConsoleView:
         for index, (key, caption, action) in enumerate(options):
             box = self.play_control(key, item_x, y+83, caption, action, active=index == 0, height=40)
             item_x += box+12
+        self.draw_platforms(width, x, y+165)
 
     def draw_shelf(self, margin, width, y, height):
         games, selected = self.app.visible, self.app.index
@@ -540,11 +586,12 @@ class ConsoleView:
         controls = width-margin
         self.circle_control("shelf-filters", controls-17, heading_y, lambda: self.app.show_overlay("filters"),
                             glyph="settings", radius=17)
-        if len(games) > count:
+        nav_left = self.draw_platforms(width, margin, heading_y, right=controls-49)
+        if len(games) > count and width >= 1050 and nav_left-end > 125:
             if selected+1 < len(games):
-                self.circle_control("next", controls-63, heading_y, lambda: self.app.move(1), radius=17)
+                self.circle_control("next", nav_left-30, heading_y, lambda: self.app.move(1), radius=15)
             if selected:
-                self.circle_control("previous", controls-104, heading_y, lambda: self.app.move(-1), radius=17)
+                self.circle_control("previous", nav_left-68, heading_y, lambda: self.app.move(-1), radius=15)
         if selected < self.first or selected >= self.first+count:
             self.first = max(0, selected-count//2)
         self.first = min(self.first, max(0, len(games)-count))
@@ -554,6 +601,36 @@ class ConsoleView:
             self.request(game)
             x = margin+6+(index-self.first)*(card_width+gap)
             self.draw_poster(game, index, index == selected, x, y, card_width, height)
+
+    def draw_platforms(self, width, margin, y, *, right=None):
+        right = width-margin if right is None else right
+        names = self.app.quick_platforms()
+        active = self.app.active_platform()
+        shown = min(len(names), 2 if width < 940 else 3)
+        selected = names.index(active) if active in names else 0
+        first = max(0, min(selected - shown//2, len(names)-shown))
+        names = names[first:first+shown]
+        slot = 69 if width < 940 else 90
+        left = right-39-slot*shown
+        focus = self.focus_options["filters"]
+        for index, name in enumerate(names):
+            key = "quick-platform:"+name
+            focus.append(key)
+            x = left + index*slot
+            tags = self.register(key, lambda name=name: self.app.switch_platform(name))
+            current = name == active
+            focused = self.focused(key)
+            if focused:
+                self.round_box(x+2, y-15, slot-4, 30, 10, "#203047", "#9edcff", tags=tags)
+            self.text(x+slot/2, y-1, name, 14 if width < 940 else 16,
+                      ICE if current or focused else MUTED, "bold" if current else "normal", "center", tags=tags)
+            if current:
+                self.canvas.create_line(x+slot/2-10, y+12, x+slot/2+10, y+12, fill=BLUE,
+                                        width=2, capstyle="round", tags=tags)
+        focus.append("platform-switch")
+        self.circle_control("platform-switch", right-17, y,
+                            lambda: self.app.show_overlay("platform-switch"), glyph="groups", radius=16)
+        return left
 
     def draw_panel(self, width, height, dock):
         c = self.canvas
@@ -573,7 +650,8 @@ class ConsoleView:
         inset = 38 if width >= 960 else 25
         x = left+inset
         heading = {"menu": "Kontrol merkezi", "filters": "Filtreler",
-                   "platforms": "Platformlar", "groups": "Gruplar"}[self.app.overlay]
+                   "platforms": "Platformlar", "platform-switch": "Platform değiştir",
+                   "groups": "Gruplar"}[self.app.overlay]
         self.text(x, 67, heading, 35 if width >= 960 else 29, ICE, "bold")
         self.circle_control("panel-back", width-inset-16, 67, self.app.back_overlay, glyph="close", radius=16)
         c.create_line(x, 104, width-inset, 104, fill="#27354b")
@@ -620,20 +698,33 @@ class ConsoleView:
             title_size -= 3
             c.itemconfigure(title, font=font(title_size, "bold"))
         next_y = c.bbox(title)[3]+18
-        if info:
-            facts = "  ·  ".join((*info.genres[:2], *info.developers[:1])).strip(" ·")
-            if facts:
-                self.text(margin, next_y, facts, 13 if narrow else 16, "#bad7f2", width=text_width, anchor="nw")
-                next_y += 32
-            if info.release:
-                self.text(margin, next_y, "Steam kaydı  ·  " + info.release, 13, MUTED)
-                next_y += 26
-            description = info.description or "Mağaza açıklaması bulunamadı."
-        else:
-            description = "Oyun bilgileri yükleniyor…"
-        max_chars = max(76, (height-dock-92-next_y)//18 * int(text_width/8))
-        self.text(margin, next_y, trim(description, max_chars), 14 if narrow else 17,
-                  "#d1dbea", anchor="nw", width=text_width)
+        details = info.details if info else None
+        if details and details.source:
+            facts = (
+                ("Tür", ", ".join(details.genres[:3])),
+                ("Geliştirici", ", ".join(details.developers)),
+                ("Yayıncı", ", ".join(details.publishers)),
+                ("Mağaza tarihi", details.release),
+                ("Oyun biçimi", ", ".join(details.features[:3])),
+            )
+            for label, value in facts:
+                if value:
+                    line = self.readable_lines(label + "  ·  " + value, text_width, 13 if narrow else 16, 1)[0]
+                    self.text(margin, next_y, line, 13 if narrow else 16, "#bad7f2", anchor="nw")
+                    next_y += 19 if narrow else 24
+        source = details.source if details else ""
+        description = (details.description or details.summary) if details else ""
+        if not description:
+            description = "Mağaza açıklaması bulunamadı." if info else "Oyun bilgileri yükleniyor…"
+        next_y += 7
+        body_size = 14 if narrow else 17
+        step = 19 if narrow else 24
+        room = max(1, (height-dock-108-next_y)//step)
+        for line in self.readable_lines(description, text_width, body_size, room):
+            self.text(margin, next_y, line, body_size, "#d1dbea", anchor="nw")
+            next_y += step
+        if source:
+            self.text(margin, next_y+13, "Kaynak  ·  " + source, 12 if narrow else 14, MUTED, anchor="nw")
 
         gallery = app.screenshots()
         if gallery:

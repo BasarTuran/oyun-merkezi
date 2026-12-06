@@ -54,6 +54,7 @@ class Game:
     play: Action | None = None
     install: Action | None = None
     folder: str = ""
+    store_namespace: str = ""
 
 
 def read_json(path, default):
@@ -218,7 +219,8 @@ def scan_epic():
         launch_id = f"{namespace}:{item}:{app}" if namespace and item else app
         game = Game("epic:" + app, name, "Epic", installed,
                     epic_uri(launch_id, "launch&silent=true") if installed else None,
-                    epic_uri(app, "install"), folder if installed else "")
+                    epic_uri(app, "install"), folder if installed else "",
+                    store_namespace=namespace or "")
         if installed or game.key not in games:
             games[game.key] = game
     return games
@@ -240,7 +242,8 @@ def epic_owned(client):
     try:
         result = json.loads(quiet_command([client, "list-games", "--json"], 90).stdout)
         return [Game("epic:" + entry["app_name"], entry["app_title"], "Epic", False,
-                     install=Action(client, ("install", entry["app_name"]), command=True))
+                     install=Action(client, ("install", entry["app_name"]), command=True),
+                     store_namespace=(entry.get("metadata") or {}).get("namespace", ""))
                 for entry in result if entry.get("app_name") and entry.get("app_title")
                 and not entry["app_name"].startswith("-")]
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, AttributeError):

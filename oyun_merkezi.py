@@ -111,9 +111,9 @@ class Controller:
                  0x0001: "up", 0x0002: "down", 0x0004: "left", 0x0008: "right"}
         held = {name for mask, name in masks.items() if mask & pad.buttons}
         if pad.lt >= 100:
-            held.add("prev_group")
+            held.add("prev_platform")
         if pad.rt >= 100:
-            held.add("next_group")
+            held.add("next_platform")
         if max(abs(pad.x), abs(pad.y)) > 17500:
             if abs(pad.x) > abs(pad.y):
                 held.add("right" if pad.x > 0 else "left")
@@ -140,6 +140,7 @@ class Library:
         self.index = 0
         self.accounts = {}
         self.platform, self.status = "Tümü", "Hepsi"
+        self.platform_counts = {}
         self.section = SECTIONS[0]
         self.group_mode = "Tür" if self.settings.get("group_mode") == "Tür" else "Platform"
         self.groups = {}
@@ -364,10 +365,10 @@ class Library:
             self.shift_section(-1)
         if "next_section" in events:
             self.shift_section(1)
-        if "prev_group" in events:
-            self.shift_group(-1)
-        if "next_group" in events:
-            self.shift_group(1)
+        if "prev_platform" in events:
+            self.shift_platform(-1)
+        if "next_platform" in events:
+            self.shift_platform(1)
         if "status" in events:
             self.show_overlay("filters")
 
@@ -383,10 +384,14 @@ class Library:
         else:
             pool = (game for game in self.games.values()
                     if game.installed or (game.key.startswith("manual:") and not game.install))
-        games = [game for game in pool
-                 if (self.platform == "Tümü" or game.platform == self.platform)
-                 and (self.status == "Hepsi" or game.key in favorites)
-                 and term in folded(game.title)]
+        self.platform_counts = {}
+        games = []
+        for game in pool:
+            if not ((self.status == "Hepsi" or game.key in favorites) and term in folded(game.title)):
+                continue
+            self.platform_counts[game.platform] = self.platform_counts.get(game.platform, 0) + 1
+            if self.platform == "Tümü" or game.platform == self.platform:
+                games.append(game)
         if self.section != "Mağaza":
             games.sort(key=lambda game: (not game.installed, folded(game.title), game.platform))
         self.build_groups(games)
@@ -438,6 +443,33 @@ class Library:
         if len(names) > 1:
             self.focus_row = "games"
             self.select_group(names[(names.index(self.group)+step) % len(names)])
+
+    def active_platform(self):
+        if self.group_mode == "Platform" and self.group:
+            return self.group
+        return self.platform
+
+    def quick_platforms(self):
+        current = self.active_platform()
+        return [name for name in PLATFORMS
+                if (self.platform_counts.get(name) or (name == current and name != "Tümü")
+                    or (name == "Tümü" and self.group_mode == "Tür"))]
+
+    def switch_platform(self, platform):
+        if self.group_mode == "Platform" and self.platform_counts.get(platform):
+            self.platform = "Tümü"
+            self.group = platform
+            self.apply_filter()
+        else:
+            self.select_platform(platform)
+
+    def shift_platform(self, step):
+        names = self.quick_platforms()
+        if len(names) > 1:
+            current = self.active_platform()
+            index = names.index(current) if current in names else -1
+            self.focus_row = "games"
+            self.switch_platform(names[(index+step) % len(names)])
 
     def toggle_group_mode(self):
         selected = self.selected()
@@ -528,6 +560,8 @@ class Library:
         self.overlay_index = 0
         if name == "platforms":
             self.overlay_index = PLATFORMS.index(self.platform)
+        elif name == "platform-switch":
+            self.overlay_index = PLATFORMS.index(self.active_platform())
         elif name == "groups" and self.group in self.groups:
             self.overlay_index = list(self.groups).index(self.group)
         self.view.canvas.focus_set()
@@ -566,6 +600,7 @@ class Library:
     def overlay_items(self):
         if self.overlay == "menu":
             return (
+                ("Platform değiştir", self.active_platform(), lambda: self.show_overlay("platform-switch")),
                 ("Filtreler ve gruplama", "", lambda: self.show_overlay("filters")),
                 ("Platform ayarları", "", lambda: self.leave_overlay(self.settings_dialog)),
                 ("Oyun ekle", "", lambda: self.leave_overlay(self.add_dialog)),
@@ -586,6 +621,10 @@ class Library:
             return tuple((name, "Seçili" if name == self.platform else "",
                           lambda name=name: self.pick_platform(name))
                          for name in PLATFORMS)
+        if self.overlay == "platform-switch":
+            return tuple((name, f"{self.platform_counts[name]} oyun" if name in self.platform_counts else "",
+                          lambda name=name: self.leave_overlay(lambda: self.switch_platform(name)))
+                         for name in PLATFORMS)
         if self.overlay == "groups":
             return tuple((name, f"{len(games)} oyun",
                           lambda name=name: self.leave_overlay(lambda: self.select_group(name)))
@@ -601,10 +640,12 @@ class Library:
                 choices.append((self.game_action_label(game), "", lambda: self.open(action, game.title)))
             if game.folder:
                 choices.append(("Klasörü aç", "", lambda: self.open(Action(game.folder), "Oyun klasörü açıldı.")))
-            if info and info.appid:
-                choices.append(("Steam mağazası", "",
-                                lambda: webbrowser.open("https://store.steampowered.com/app/" + info.appid)))
-            if game.platform == "Epic":
+            details = info.details if info else None
+            if details and details.url:
+                name = {"Steam": "Steam mağazası", "Epic Games Store": "Epic mağazası",
+                        "Microsoft Store": "Microsoft Store", "GOG": "GOG mağazası"}.get(details.source, "Mağaza")
+                choices.append((name, "", lambda: webbrowser.open(details.url)))
+            if game.platform == "Epic" and (not details or details.source != "Epic Games Store" or not details.url):
                 choices.append(("Epic’te ara", "",
                                 lambda: webbrowser.open("https://store.epicgames.com/browse?q="+quote(game.title))))
             if any(item["key"] == game.key for item in self.settings.get("manual", [])):
