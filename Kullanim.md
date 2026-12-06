@@ -13,6 +13,8 @@ Windows 10 ve 11 için tam ekran Python oyun kütüphanesi. Python 3.10 veya üz
 | Ubisoft Connect | Windows kurulum kayıtları | Ubisoft Connect oyunları kurulduktan sonra algılanır. |
 | Diğer platformlar | **Oyun ekle** ile `.exe`, `.lnk` veya `.url` seç | Battle.net, EA app ve benzeri istemcilerin oyun kısayollarını ekleyebilirsin. |
 
+SteamID64 için **Ayarlar → SteamID64’ümü bul** düğmesine bas. Steam oturumunu açıp hesap ayrıntılarındaki 17 haneli **Steam ID**'yi kopyala. [Steam hesap ayrıntıları](https://store.steampowered.com/account/) · [SteamID yardım sayfası](https://help.steampowered.com/tr/faqs/view/2816-BE67-5B69-0FEC)
+
 Steam hesap kütüphanesini görmek için Steam profilindeki **Oyun ayrıntıları** görünürlüğünü kontrol et. API anahtarı yerel ayar dosyasında saklanır ve istek Steam Web API'ye gönderilir. [Steam Web API](https://partner.steamgames.com/doc/webapi/iplayerservice) · [Steam anahtar sayfası](https://steamcommunity.com/dev/apikey)
 
 Epic kitaplığını bağlamak için [Legendary'nin Windows sürümünü](https://github.com/legendary-gl/legendary/releases) indir. **Ayarlar** bölümünden `legendary.exe` dosyasını seç, **Epic oturumu aç** düğmesini kullan ve oturum açma işlemini tamamla. Ardından **Epic hesap kütüphanesini getir** seçeneğini açıp **Kaydet ve tara** düğmesine bas. Kurulum onayı Legendary penceresinde alınır.

@@ -667,6 +667,9 @@ class Library:
         for platform, action in platform_actions().items():
             button(launchers, platform, lambda action=action: self.open(action, "Platform açılıyor…")).pack(side="left", padx=(0, 4))
         steam_id, _ = self.field(frame, "SteamID64", self.settings.get("steam_id", ""))
+        tk.Button(frame, text="SteamID64’ümü bul", bg=BG, fg=ACCENT, relief="flat",
+                  activebackground=PANEL, activeforeground=TEXT, cursor="hand2",
+                  command=lambda: webbrowser.open("https://store.steampowered.com/account/")).pack(anchor="w")
         steam_key, _ = self.field(frame, "Steam Web API anahtarı", self.settings.get("steam_key", ""), secret=True)
         tk.Button(frame, text="Steam API anahtarı sayfası", bg=BG, fg=ACCENT, relief="flat",
                   activebackground=PANEL, activeforeground=TEXT, cursor="hand2",
