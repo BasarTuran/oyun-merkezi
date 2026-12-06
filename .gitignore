@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.venv/
+vendor/
+ayarlar.json
+gorseller/
+.env
+.env.*
