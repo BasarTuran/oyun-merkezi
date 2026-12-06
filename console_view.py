@@ -9,7 +9,7 @@ from pathlib import Path
 from tkinter import font as tkfont
 
 import artwork
-from PIL import ImageDraw
+from PIL import ImageColor, ImageDraw
 
 
 NIGHT = "#090e1c"
@@ -35,11 +35,61 @@ def trim(text, limit):
 def rounded_surface(size, radius, fill="", outline="", line_width=1):
     width, height = (value * EDGE_SCALE for value in size)
     surface = artwork.Image.new("RGBA", (width, height))
-    ImageDraw.Draw(surface).rounded_rectangle(
-        (0, 0, width-1, height-1), radius=round(radius * EDGE_SCALE),
-        fill=fill or None, outline=outline or None, width=max(1, round(line_width * EDGE_SCALE)),
-    )
+    if fill or outline:
+        ImageDraw.Draw(surface).rounded_rectangle(
+            (0, 0, width-1, height-1), radius=round(radius * EDGE_SCALE),
+            fill=fill or None, outline=outline or None, width=max(1, round(line_width * EDGE_SCALE)),
+        )
     return surface.resize(size, artwork.Image.Resampling.LANCZOS)
+
+
+def tint(base, accent, amount):
+    rgb = tuple(round(start+(end-start)*amount)
+                for start, end in zip(ImageColor.getrgb(base), ImageColor.getrgb(accent)))
+    return "#%02x%02x%02x" % rgb
+
+
+def platform_mark(name, size, color):
+    scale = size*EDGE_SCALE/24
+    surface = artwork.Image.new("RGBA", (size*EDGE_SCALE, size*EDGE_SCALE))
+    draw = ImageDraw.Draw(surface)
+    stroke = max(1, round(1.55*scale))
+
+    def points(*coords):
+        return tuple(round(value*scale) for value in coords)
+
+    def line(*coords):
+        draw.line(points(*coords), fill=color, width=stroke, joint="curve")
+
+    def ring(left, top, right, bottom):
+        draw.ellipse(points(left, top, right, bottom), outline=color, width=stroke)
+
+    if name == "Steam":
+        line(5, 13, 9, 15, 14, 10)
+        ring(13, 5, 20, 12)
+        ring(5, 13, 11, 19)
+    elif name == "Epic":
+        line(6, 5, 18, 5, 18, 15, 12, 19, 6, 15, 6, 5)
+        line(14, 8, 10, 8, 10, 14, 14, 14)
+        line(10, 11, 13, 11)
+    elif name == "Xbox":
+        ring(5, 5, 19, 19)
+        line(8, 8, 16, 16)
+        line(16, 8, 8, 16)
+    elif name == "GOG":
+        draw.arc(points(5, 5, 19, 19), start=33, end=322, fill=color, width=stroke)
+        line(12, 12, 19, 12, 19, 15)
+    elif name == "Ubisoft":
+        draw.arc(points(4, 4, 20, 20), start=28, end=340, fill=color, width=stroke)
+        draw.arc(points(8, 7, 17, 16), start=128, end=425, fill=color, width=stroke)
+    elif name == "Yerel":
+        draw.rounded_rectangle(points(5, 6, 19, 15), radius=round(scale), outline=color, width=stroke)
+        line(12, 15, 12, 18)
+        line(8, 18, 16, 18)
+    else:
+        for x, y in ((7, 7), (14, 7), (7, 14), (14, 14)):
+            draw.rounded_rectangle(points(x, y, x+4, y+4), radius=round(scale), fill=color)
+    return surface.resize((size, size), artwork.Image.Resampling.LANCZOS)
 
 
 class ConsoleView:
@@ -63,7 +113,7 @@ class ConsoleView:
         self.resize_job = None
         self.actions = {}
         self.focus_options = {}
-        self.card_glows = {}
+        self.hover_rings = {}
         self.hovered = None
         self.art = {}
         self.photos = OrderedDict()
@@ -165,11 +215,11 @@ class ConsoleView:
 
     def hover(self, event):
         key = self.hit(event)
-        if self.hovered in self.card_glows:
-            self.canvas.itemconfigure(self.card_glows[self.hovered], state="hidden")
+        if self.hovered in self.hover_rings:
+            self.canvas.itemconfigure(self.hover_rings[self.hovered], state="hidden")
         self.hovered = key
-        if key in self.card_glows:
-            self.canvas.itemconfigure(self.card_glows[key], state="normal")
+        if key in self.hover_rings:
+            self.canvas.itemconfigure(self.hover_rings[key], state="normal")
         self.canvas.configure(cursor="hand2" if key else "")
 
     def text(self, x, y, value, size, color=ICE, weight="normal", anchor="w", **kw):
@@ -201,10 +251,12 @@ class ConsoleView:
     def round_box(self, x, y, w, h, r, fill, outline="", width=1, tags=()):
         size = round(w), round(h)
         key = size, r, fill, outline, width
+        return self.place_shape(key, x, y, lambda: rounded_surface(size, r, fill, outline, width), tags)
+
+    def place_shape(self, key, x, y, render, tags=()):
         photo = self.shapes.get(key)
         if photo is None:
-            shape = rounded_surface(size, r, fill, outline, width)
-            photo = artwork.ImageTk.PhotoImage(shape, master=self.canvas)
+            photo = artwork.ImageTk.PhotoImage(render(), master=self.canvas)
             self.shapes[key] = photo
             if len(self.shapes) > 96:
                 self.shapes.popitem(last=False)
@@ -287,7 +339,7 @@ class ConsoleView:
         self.frame_shapes.clear()
         self.actions.clear()
         self.focus_options.clear()
-        self.card_glows.clear()
+        self.hover_rings.clear()
         margin = min(100, max(31, round(width*.052)))
         dock = 55 if height >= 650 else 46
         self.hud = None
@@ -300,7 +352,7 @@ class ConsoleView:
             return
 
         self.draw_backdrop(game, width, height)
-        sidebar_width = min(214, max(132, round(width*.15)))
+        sidebar_width = min(218, max(146, round(width*.151)))
         content_left = margin+sidebar_width+(22 if width < 960 else 39)
         content_right = width-margin
         content_bottom = height-dock-15
@@ -565,44 +617,87 @@ class ConsoleView:
     def draw_sidebar(self, x, width, height, dock):
         top = 80 if height < 650 else 96
         bottom = height-dock-15
-        self.round_box(x, top, width, bottom-top, 17, "#0e1727", "#2e405b")
-        inset = 12 if width < 160 else 17
-        self.text(x+inset, top+26, "Platformlar", 14 if width < 160 else 17, MUTED, "bold")
-        platforms = self.app.sidebar_platforms()
-        focus = ["sidebar:" + platform for platform in platforms] + ["sidebar-filters"]
-        self.focus_options["platforms"] = focus
-        gap = 38 if height < 650 else 46
         active = self.app.active_platform()
+        accent = PLATFORM_COLORS.get(active, BLUE)
+        size = width, bottom-top
+        self.place_shape(("sidebar", size, accent), x, top, lambda: self.sidebar_surface(size, accent))
+        self.round_box(x, top, width, bottom-top, 18, "", "#31435f")
+
+        inset = 14 if width < 170 else 18
+        self.icon("groups", x+inset+7, top+26, accent, ())
+        self.text(x+inset+22, top+26, "PLATFORMLAR", 11 if width < 170 else 13, "#cfddf2", "bold")
+        self.canvas.create_line(x+inset, top+47, x+width-inset, top+47, fill="#31435f")
+        platforms = self.app.sidebar_platforms()
+        self.focus_options["platforms"] = ["sidebar:" + platform for platform in platforms] + ["sidebar-filters"]
+        gap = 39 if height < 650 else 49
         for index, platform in enumerate(platforms):
-            top_row = top+49+index*gap
-            key = "sidebar:"+platform
-            tags = self.register(key, lambda platform=platform: self.app.switch_platform(platform))
-            focused = self.focused(key)
-            selected = platform == active
-            if selected or focused:
-                self.round_box(x+6, top_row, width-12, gap-6, 9, "#263752" if focused else "#182a42",
-                               BLUE if focused else "", width=1.8 if focused else 1, tags=tags)
-                if selected:
-                    self.round_box(x+7, top_row+8, 3, gap-22, 1.5, BLUE, tags=tags)
-            else:
-                self.canvas.create_rectangle(x+6, top_row, x+width-6, top_row+gap-6,
-                                             fill="#0e1727", outline="", tags=tags)
-            name = {"Epic": "Epic Games", "Yerel": "Yerel oyunlar"}.get(platform, platform)
-            count = sum(self.app.platform_counts.values()) if platform == "Tümü" else self.app.platform_counts.get(platform, 0)
-            size = 13 if width < 160 else 16
-            count_color = "#c4d6f2" if count else "#72819d"
-            self.text(x+inset, top_row+(gap-6)/2, name, size, ICE if selected or focused else "#a5afc2",
-                      "bold" if selected else "normal", tags=tags)
-            self.text(x+width-inset, top_row+(gap-6)/2, str(count) if count else "–", 12,
-                      count_color, anchor="e", tags=tags)
-        footer_y = bottom-26
-        self.canvas.create_line(x+inset, footer_y-22, x+width-inset, footer_y-22, fill="#26364e")
+            self.draw_platform_row(platform, x, top+58+index*gap, width, gap-6, platform == active)
+
+        footer_y = bottom-27
+        self.canvas.create_line(x+inset, footer_y-23, x+width-inset, footer_y-23, fill="#26364e")
         key = "sidebar-filters"
         tags = self.register(key, lambda: self.app.show_overlay("filters"))
+        self.round_box(x+7, footer_y-16, width-14, 32, 9, "", tags=tags)
         if self.focused(key):
-            self.round_box(x+6, footer_y-16, width-12, 32, 9, "#263752", BLUE, tags=tags)
-        self.icon("settings", x+inset+6, footer_y, BLUE, tags)
-        self.text(x+inset+22, footer_y, "Filtreler", 14, ICE, tags=tags)
+            self.round_box(x+7, footer_y-16, width-14, 32, 9, "#263752", BLUE, tags=tags)
+        self.icon("settings", x+inset+8, footer_y, "#a6c1e1", tags)
+        self.text(x+inset+25, footer_y, "Filtreler", 14, "#cfddf2", tags=tags)
+
+    def sidebar_surface(self, size, color):
+        width, height = size
+        strip = artwork.Image.new("RGB", (1, height))
+        strip.putdata([ImageColor.getrgb(tint("#0a1321", color, .10*(1-y/max(1, height-1))**2))
+                       for y in range(height)])
+        image = strip.resize((width, height)).convert("RGBA")
+        image.putalpha(rounded_surface(size, 18, fill=ICE).getchannel("A"))
+        return image
+
+    def draw_platform_row(self, platform, x, y, width, height, selected):
+        compact = width < 170
+        key = "sidebar:" + platform
+        tags = self.register(key, lambda: self.app.switch_platform(platform))
+        focused = self.focused(key)
+        color = PLATFORM_COLORS.get(platform, BLUE)
+        center = y+height/2
+        if selected or focused:
+            fill = tint("#182338", color, .16 if selected else .08)
+            self.round_box(x+7, y, width-14, height, 11, fill,
+                           ICE if focused else tint(fill, color, .28), width=1.7 if focused else 1, tags=tags)
+            if selected:
+                self.round_box(x+7, y+8, 3, height-16, 1.5, color, tags=tags)
+        else:
+            self.round_box(x+7, y, width-14, height, 11, "", tags=tags)
+            hover = self.round_box(x+7, y, width-14, height, 11, "", "#496585", tags=tags)
+            self.hover_rings[key] = hover
+            if key != self.hovered:
+                self.canvas.itemconfigure(hover, state="hidden")
+
+        badge = 25 if compact else 31
+        badge_x = x+(14 if compact else 16)
+        badge_y = center-badge/2
+        badge_fill = tint("#132036", color, .28 if selected else .11)
+        self.round_box(badge_x, badge_y, badge, badge, 7, badge_fill,
+                       tint(badge_fill, color, .31 if selected else .11), tags=tags)
+        mark = badge-2
+        self.place_shape(("platform-mark", platform, mark, color), badge_x+1, badge_y+1,
+                         lambda: platform_mark(platform, mark, color), tags)
+        name = platform if compact else {"Epic": "Epic Games", "Yerel": "Yerel oyunlar"}.get(platform, platform)
+        self.text(badge_x+badge+9, center, name, 13 if compact else 16,
+                  ICE if selected or focused else "#b8c7dd", "bold" if selected else "normal", tags=tags)
+
+        counts = self.app.platform_counts
+        count = sum(counts.values()) if platform == "Tümü" else counts.get(platform, 0)
+        if count:
+            label = str(count)
+            if selected:
+                badge_width = 16 + 6*len(label)
+                self.round_box(x+width-12-badge_width, center-9, badge_width, 18, 9,
+                               tint("#223049", color, .26), tags=tags)
+                self.text(x+width-12-badge_width/2, center, label, 11 if compact else 12, ICE,
+                          "bold", "center", tags=tags)
+            else:
+                self.text(x+width-12, center, label, 11 if compact else 12,
+                          "#94a8c4", anchor="e", tags=tags)
 
     def draw_library(self, x, right, y, bottom):
         games, selected = self.app.visible, self.app.index
@@ -659,7 +754,7 @@ class ConsoleView:
     def draw_panel(self, width, height, dock):
         c = self.canvas
         self.actions.clear()
-        self.card_glows.clear()
+        self.hover_rings.clear()
         if self.scrim_size != (width, height):
             self.scrim_size = (width, height)
             self.scrim = artwork.ImageTk.PhotoImage(
@@ -815,7 +910,7 @@ class ConsoleView:
                            "#dcfaff" if focused else "#6484a7", 2, tags)
         else:
             glow = self.round_box(x-1, y-1, width+2, height+2, 14, "", BLUE, 2, tags)
-            self.card_glows[key] = glow
+            self.hover_rings[key] = glow
             c.itemconfigure(glow, state="hidden")
 
         status = ""
