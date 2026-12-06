@@ -13,6 +13,7 @@ from tkinter import filedialog, messagebox, ttk
 from urllib.parse import quote, urlsplit
 from uuid import uuid4
 
+import artwork
 import catalog
 from console_view import ConsoleView
 from launcher import (Action, DATA, discover, legendary_path, platform_actions,
@@ -25,6 +26,15 @@ PLATFORMS = ("Tümü", "Steam", "Epic", "Xbox", "GOG", "Ubisoft", "Yerel")
 STATUSES = ("Hepsi", "Favoriler")
 SECTIONS = ("Kütüphane", "Kurulabilir", "Mağaza")
 FOCUS_ROWS = ("toolbar", "sections", "filters", "games")
+UNCATEGORIZED = "Tür bilgisi yok"
+PENDING_GENRE = "Tür aranıyor"
+GENRE_LABELS = {
+    "action": "Aksiyon", "adventure": "Macera", "casual": "Basit Eğlence",
+    "indie": "Bağımsız", "bagimsiz yapim": "Bağımsız", "massively multiplayer": "Çok Oyunculu",
+    "racing": "Yarış", "simulation": "Simülasyon", "sports": "Spor", "strategy": "Strateji",
+    "role-playing": "Rol Yapma", "rpg": "Rol Yapma", "ryo": "Rol Yapma",
+}
+STORE_LABELS = {"free to play", "oynamasi ucretsiz", "early access", "erken erisim"}
 
 
 def short(text, count):
@@ -33,6 +43,16 @@ def short(text, count):
 
 def folded(text):
     return text.translate(str.maketrans({"I": "ı", "İ": "i"})).casefold().replace("ı", "i")
+
+
+def group_genres(genres):
+    labels = {}
+    for genre in genres:
+        name = genre.strip()
+        key = folded(name).translate(str.maketrans("çğöşü", "cgosu"))
+        if name and key not in STORE_LABELS:
+            labels[key] = GENRE_LABELS.get(key, name)
+    return tuple(dict.fromkeys(labels.values())) or (UNCATEGORIZED,)
 
 
 def label(parent, text, size=11, fg=TEXT, bg=BG, bold=False):
@@ -90,6 +110,10 @@ class Controller:
                  0x0100: "prev_section", 0x0200: "next_section", 0x0010: "menu", 0x0020: "status",
                  0x0001: "up", 0x0002: "down", 0x0004: "left", 0x0008: "right"}
         held = {name for mask, name in masks.items() if mask & pad.buttons}
+        if pad.lt >= 100:
+            held.add("prev_group")
+        if pad.rt >= 100:
+            held.add("next_group")
         if max(abs(pad.x), abs(pad.y)) > 17500:
             if abs(pad.x) > abs(pad.y):
                 held.add("right" if pad.x > 0 else "left")
@@ -117,6 +141,15 @@ class Library:
         self.accounts = {}
         self.platform, self.status = "Tümü", "Hepsi"
         self.section = SECTIONS[0]
+        self.group_mode = "Tür" if self.settings.get("group_mode") == "Tür" else "Platform"
+        self.groups = {}
+        self.group = ""
+        self.genres = {}
+        self.checked_genre_cache = set()
+        self.genre_queue = []
+        self.genre_results = queue.SimpleQueue()
+        self.genre_busy = False
+        self.next_genre_lookup = 0
         self.focus_row = "games"
         self.focus_keys = {"toolbar": "close", "sections": "section:Kütüphane",
                            "filters": "platform:Tümü", "games": ""}
@@ -143,6 +176,8 @@ class Library:
         root.bind("<F2>", lambda _: self.details())
         root.bind("<F10>", lambda _: self.quick_menu())
         root.bind("<F11>", lambda _: self.toggle_fullscreen())
+        root.bind("<Prior>", lambda _: self.shift_group(-1))
+        root.bind("<Next>", lambda _: self.shift_group(1))
         root.bind("<Escape>", lambda _: self.escape())
         root.bind("<Control-f>", lambda _: self.search_entry.focus_set())
         for direction in ("left", "right", "up", "down"):
@@ -218,6 +253,7 @@ class Library:
 
     def poll(self):
         self.view.tick()
+        self.poll_genres()
         try:
             items, errors = self.catalog_results.get_nowait()
         except queue.Empty:
@@ -254,6 +290,33 @@ class Library:
             self.handle_controller(events)
         self.root.after(75, self.poll)
 
+    def poll_genres(self):
+        try:
+            key, genres = self.genre_results.get_nowait()
+        except queue.Empty:
+            pass
+        else:
+            self.genres[key] = genres
+            self.genre_busy = False
+            if self.group_mode == "Tür":
+                selected = self.selected()
+                self.apply_filter(selected.key if selected else None)
+        if (self.group_mode != "Tür" or self.genre_busy or not self.genre_queue
+                or time.monotonic() < self.next_genre_lookup):
+            return
+        game = self.genre_queue.pop(0)
+        self.genre_busy = True
+        self.next_genre_lookup = time.monotonic() + 1.5
+
+        def lookup():
+            try:
+                names = artwork.lookup_genres(game)
+            except (OSError, ValueError, KeyError, TypeError):
+                names = ()
+            self.genre_results.put((game.key, names))
+
+        threading.Thread(target=lookup, daemon=True).start()
+
     def handle_controller(self, events):
         if self.dialog:
             if "back" in events and self.dialog_back:
@@ -284,6 +347,10 @@ class Library:
             self.shift_section(-1)
         if "next_section" in events:
             self.shift_section(1)
+        if "prev_group" in events:
+            self.shift_group(-1)
+        if "next_group" in events:
+            self.shift_group(1)
         if "status" in events:
             self.cycle_status()
 
@@ -299,14 +366,69 @@ class Library:
         else:
             pool = (game for game in self.games.values()
                     if game.installed or (game.key.startswith("manual:") and not game.install))
-        self.visible = [game for game in pool
-                        if (self.platform == "Tümü" or game.platform == self.platform)
-                        and (self.status == "Hepsi" or game.key in favorites)
-                        and term in folded(game.title)]
+        games = [game for game in pool
+                 if (self.platform == "Tümü" or game.platform == self.platform)
+                 and (self.status == "Hepsi" or game.key in favorites)
+                 and term in folded(game.title)]
         if self.section != "Mağaza":
-            self.visible.sort(key=lambda game: (not game.installed, folded(game.title), game.platform))
+            games.sort(key=lambda game: (not game.installed, folded(game.title), game.platform))
+        self.build_groups(games)
+        if self.group not in self.groups:
+            self.group = next((name for name, members in self.groups.items()
+                               if any(game.key == keep for game in members)), next(iter(self.groups), ""))
+        self.visible = self.groups.get(self.group, [])
         self.index = next((index for index, game in enumerate(self.visible) if game.key == keep), 0)
         self.view.draw()
+
+    def build_groups(self, games):
+        groups = {}
+        self.genre_queue = []
+        for game in games:
+            if self.group_mode == "Platform":
+                names = (game.platform,)
+            else:
+                if game.key not in self.checked_genre_cache:
+                    self.checked_genre_cache.add(game.key)
+                    cached = artwork.cached_genres(game)
+                    if cached is not None:
+                        self.genres[game.key] = cached
+                if game.key not in self.genres:
+                    info = self.view.art.get(game.key)
+                    if info and info.genres:
+                        self.genres[game.key] = info.genres
+                    else:
+                        self.genre_queue.append(game)
+                names = (group_genres(self.genres[game.key]) if game.key in self.genres
+                         else (PENDING_GENRE,))
+            for name in names:
+                groups.setdefault(name, []).append(game)
+        if self.group_mode == "Platform":
+            self.groups = {name: groups[name] for name in PLATFORMS if name in groups}
+        else:
+            order = sorted(groups, key=lambda name: (name in {UNCATEGORIZED, PENDING_GENRE}, folded(name)))
+            self.groups = {name: groups[name] for name in order}
+
+    def select_group(self, name):
+        if name in self.groups and name != self.group:
+            self.group = name
+            self.visible = self.groups[name]
+            self.index = 0
+            self.view.first = 0
+            self.view.draw()
+
+    def shift_group(self, step):
+        names = list(self.groups)
+        if len(names) > 1:
+            self.focus_row = "games"
+            self.select_group(names[(names.index(self.group)+step) % len(names)])
+
+    def toggle_group_mode(self):
+        selected = self.selected()
+        self.group_mode = "Tür" if self.group_mode == "Platform" else "Platform"
+        self.settings["group_mode"] = self.group_mode
+        self.group = ""
+        self.save()
+        self.apply_filter(selected.key if selected else None)
 
     def choose(self, index):
         if not self.visible:
@@ -376,6 +498,7 @@ class Library:
             ("Kütüphane", lambda: self.select_section("Kütüphane")),
             ("Kurulabilir oyunlar", lambda: self.select_section("Kurulabilir")),
             ("Mağaza", lambda: self.select_section("Mağaza")),
+            (f"Gruplama   ·   {self.group_mode}", self.toggle_group_mode),
             (f"Kütüphane filtresi   ·   {self.status}", self.cycle_status),
             ("Kütüphaneyi yenile", self.refresh),
             ("Pencere moduna geç" if self.fullscreen else "Tam ekrana geç", self.toggle_fullscreen),
@@ -440,6 +563,7 @@ class Library:
         if section != self.section:
             self.section = section
             self.platform, self.status = "Tümü", "Hepsi"
+            self.group = ""
             self.focus_keys["sections"] = "section:" + section
             self.focus_keys["filters"] = "platform:Tümü"
             self.focus_keys["games"] = ""

@@ -17,6 +17,7 @@ py -3 -m pip install -r requirements.txt
 - **Kütüphane** yüklü oyunları gösterir. Steam, Epic, Xbox, GOG ve Ubisoft Connect kurulumlarını tarar.
 - **Kurulabilir** bağlı Steam ve Epic hesaplarında veya elle eklenen kayıtlarda bulunan yüklü olmayan oyunları gösterir.
 - **Mağaza** Türkiye bölgesindeki ücretsiz Steam oyunlarını ve aktif Epic tekliflerini gösterir.
-- **Kumanda** ile A seçer veya başlatır, Y ayrıntıları açar, LB/RB sekme değiştirir.
+- **Gruplama** ile oyunları platformlara veya mağaza türlerine göre ayrı gruplarda gezebilirsin.
+- **Kumanda** ile A seçer veya başlatır, Y ayrıntıları açar, LB/RB sekme ve LT/RT grup değiştirir.
 
 Hesap bağlantıları, platforma göre kurulum ve diğer kontroller için [Türkçe kullanım kılavuzuna](Kullanim.md) bak.

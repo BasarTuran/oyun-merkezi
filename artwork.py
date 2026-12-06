@@ -76,6 +76,45 @@ def appid_for(game):
     return str(match["id"]) if match.get("id") else ""
 
 
+def metadata_file(game):
+    key = hashlib.sha256(game.key.encode()).hexdigest()[:20]
+    return ART_CACHE / (key + ".json")
+
+
+def genre_names(data):
+    return tuple(item["description"] for item in data.get("genres", []) if "description" in item)
+
+
+def cached_genres(game):
+    metadata = metadata_file(game)
+    full = read_json(metadata, {}).get("data", {})
+    if "genres" in full:
+        return genre_names(full)
+    partial = read_json(metadata.with_suffix(".genres.json"), {})
+    return genre_names(partial) if "genres" in partial else None
+
+
+def lookup_genres(game):
+    cached = cached_genres(game)
+    if cached is not None:
+        return cached
+    appid = appid_for(game)
+    if not appid.isdecimal():
+        return ()
+    response = get_json("/api/appdetails", {
+        "appids": appid, "l": "turkish", "cc": "TR", "filters": "genres",
+    })
+    entry = response.get(appid, {})
+    if not entry.get("success"):
+        return ()
+    record = {"genres": (entry.get("data") or {}).get("genres", [])}
+    ART_CACHE.mkdir(parents=True, exist_ok=True)
+    metadata_file(game).with_suffix(".genres.json").write_text(
+        json.dumps(record, ensure_ascii=False), encoding="utf-8",
+    )
+    return genre_names(record)
+
+
 def fetch_image(urls, file):
     if file.is_file():
         return file
@@ -104,8 +143,7 @@ def fetch_image(urls, file):
 
 def load(game):
     ART_CACHE.mkdir(parents=True, exist_ok=True)
-    key = hashlib.sha256(game.key.encode()).hexdigest()[:20]
-    metadata = ART_CACHE / (key + ".json")
+    metadata = metadata_file(game)
     saved = read_json(metadata, {})
     try:
         appid = saved.get("appid") or appid_for(game)
@@ -143,8 +181,7 @@ def load(game):
     return Artwork(appid, cover, hero or cover, re.sub(r"\s+", " ", description).strip(),
                    data.get("release_date", {}).get("date", ""),
                    tuple(data.get("developers") or ()),
-                   tuple(item["description"] for item in data.get("genres", []) if "description" in item),
-                   tuple(gallery))
+                   genre_names(data), tuple(gallery))
 
 
 def fitted(path, size, focus=(0.5, 0.5)):

@@ -222,19 +222,20 @@ class ConsoleView:
             line(-6*direction, 0, 6*direction, 0)
             line(1*direction, -5, 6*direction, 0, 1*direction, 5)
 
-    def icon_button(self, name, x, y, width, command, caption="", *, height=34, round_shape=False):
+    def icon_button(self, name, x, y, width, command, caption="", *,
+                    height=34, round_shape=False, icon_name=None):
         tags = self.register(name, command) if command else ()
         focused = self.focused(name)
         edge = "#526582" if command else "#27364c"
         color = NIGHT if focused else ICE if command else "#6b7b97"
         if round_shape:
             self.canvas.create_oval(x, y, x+width, y+height,
-                                    fill="#142137", outline=edge, width=1, tags=tags)
+                                    fill=ICE if focused else "#142137", outline=edge, width=1, tags=tags)
         else:
             fill = ICE if focused else "#302639" if name == "close" else "#142137"
             self.round_box(x, y, width, height, 9, fill, ICE if focused else edge,
                            width=3 if focused else 1, tags=tags)
-        self.icon(name, x+(17 if caption else width/2), y+height/2, color, tags)
+        self.icon(icon_name or name, x+(17 if caption else width/2), y+height/2, color, tags)
         if caption:
             self.text(x+31, y+height/2, caption, 13, color, "bold", tags=tags)
 
@@ -298,13 +299,16 @@ class ConsoleView:
         self.round_box(end, 20, search_width, 34, 9, "#14233a", "#344765")
         self.icon("search", end+15, 37, MUTED, ())
         c.create_window(end+29, 37, window=self.search, width=search_width-38, height=26, anchor="w")
-        self.focus_options["sections"] = ["section:"+section for section in self.sections]
+        self.focus_options["sections"] = ["section:"+section for section in self.sections] + ["group-mode"]
         x = margin
         for section, box in zip(self.sections, (112, 105, 79)):
             self.pill("section:"+section, x, 71, box, 35, section,
                       lambda section=section: self.app.select_section(section),
                       selected=section == self.app.section)
             x += box+8
+        mode = "Platforma göre" if self.app.group_mode == "Platform" else "Türe göre"
+        self.pill("group-mode", width-margin-140, 71, 140, 35, mode,
+                  self.app.toggle_group_mode, selected=True)
         self.focus_options["filters"] = ["platform:"+name for name in self.platforms] + ["status"]
         x = margin
         for platform in self.platforms:
@@ -320,9 +324,11 @@ class ConsoleView:
         active_label = "Seç"
         if self.app.focus_row == "games" and game:
             active_label = self.app.game_action_label(game)
-        hints = [("up", "Üst menü"), ("A", active_label), ("B", "Geri"),
-                 ("Y", "Ayrıntılar"), ("X", "Favori"), ("LB", ""), ("RB", "Sekme"), ("menu", "Menü")]
         compact = width < 950
+        hints = [("up", "Üst menü"), ("A", active_label), ("B", "Geri"), ("Y", "Ayrıntılar")]
+        if width >= 795:
+            hints.append(("X", "Favori"))
+        hints.extend((("LB", ""), ("RB", "Sekme"), ("LT", ""), ("RT", "Grup"), ("menu", "Menü")))
         for key, label in hints:
             span = self.pad_icon(key, x, y)
             x += span+5
@@ -359,7 +365,7 @@ class ConsoleView:
             for offset in (-3, 0, 3):
                 c.create_line(x+7, y+offset, x+w-7, y+offset, fill=ICE)
         else:
-            glyph = {"LB": "L1", "RB": "R1"}[key] if ps else key
+            glyph = {"LB": "L1", "RB": "R1", "LT": "L2", "RT": "R2"}[key] if ps else key
             self.text(x+w/2, y, glyph, 10, ICE, "bold", "center")
         return w
 
@@ -369,24 +375,25 @@ class ConsoleView:
             return
         color = PLATFORM_COLORS[game.platform]
         space = max(130, rail_y - 148)
-        top = max(158, 118 + int(space*.17))
+        tight = rail_y < 360
+        top = 153 if tight else max(158, 118 + int(space*.17))
         self.text(x+1, top, game.platform.upper(), 14, color, "bold")
         self.canvas.create_oval(x+111, top-3, x+117, top+3, fill="#90e7ba" if game.installed else MUTED, outline="")
         state = "Yüklü" if game.installed else "Ücretsiz" if self.app.section == "Mağaza" else "Yüklü değil"
         self.text(x+125, top, state, 14, ICE)
         title_size = int(min(67, max(31, space*.22, width*.032)))
-        if len(game.title) > 43:
+        if len(game.title) > (34 if tight else 43):
             title_size = int(title_size*.76)
-        title = self.text(x-2, top+20, trim(game.title, 76), title_size, ICE, "bold", "nw",
-                          width=min(int(width*.71), int(width-x-42)))
+        title = self.text(x-2, top+(16 if tight else 20), trim(game.title, 46 if tight else 76),
+                          title_size, ICE, "bold", "nw",
+                          width=min(int(width*(.86 if tight else .71)), int(width-x-42)))
         title_end = self.canvas.bbox(title)[3]
         info = self.art.get(game.key)
-        y = min(max(top+60, title_end+8), rail_y-87)
-        if info and info.genres and y+52 < rail_y-30:
+        y = min(max(top+48, title_end+8), rail_y-101)
+        if info and info.genres and y+22 <= rail_y-101:
             self.text(x+1, y+5, "   ·   ".join(info.genres[:2]),
                       15, "#c3cee3")
             y += 22
-        y = min(y, rail_y-79)
         action = game.play if game.installed else game.install
         primary = self.app.game_action_label(game)
         self.pill("play", x, y+7, 116, 41, ("▶  " if game.installed else "↓  ") + primary,
@@ -435,11 +442,9 @@ class ConsoleView:
 
     def draw_rail(self, margin, width, y, height):
         games, selected = self.app.visible, self.app.index
-        title = {"Kütüphane": "Yüklü oyunlar", "Kurulabilir": "Kurulabilir oyunlar",
-                 "Mağaza": "Ücretsiz oyunlar"}[self.app.section]
-        self.text(margin, y-31, title, 21, ICE, "bold")
         if not games:
             return
+        self.draw_groups(margin, width, y-47)
         self.text(width-margin-93, y-31, f"{selected+1} / {len(games)}", 14,
                   MUTED, "bold", anchor="e")
         self.icon_button("previous", width-margin-80, y-49, 36,
@@ -460,6 +465,34 @@ class ConsoleView:
             self.request(game)
             x = margin+8+(index-self.first)*(card_width+gap)
             self.draw_poster(game, index, index == selected, x, y, card_width, height)
+
+    def draw_groups(self, margin, width, y):
+        groups = self.app.groups
+        names = list(groups)
+        active = names.index(self.app.group)
+        x = margin
+        gap = 6
+        chip = 120 if width < 985 else 152
+        shown = max(1, min(len(names), (width-2*margin-212)//(chip+gap)))
+        start = max(0, min(active-shown//2, len(names)-shown))
+        focus = self.focus_options["filters"]
+        if len(names) > 1:
+            focus.append("group-prev")
+            self.icon_button("group-prev", x, y, 31, lambda: self.app.shift_group(-1),
+                             height=31, icon_name="previous")
+            x += 37
+        for name in names[start:start+shown]:
+            key = "group:" + name
+            focus.append(key)
+            count = str(len(groups[name]))
+            caption = trim(name, (chip-17)//7-len(count)) + "  ·  " + count
+            self.pill(key, x, y, chip, 31, caption, lambda name=name: self.app.select_group(name),
+                      selected=name == self.app.group)
+            x += chip+gap
+        if len(names) > 1:
+            focus.append("group-next")
+            self.icon_button("group-next", x, y, 31, lambda: self.app.shift_group(1),
+                             height=31, icon_name="next")
 
     def draw_poster(self, game, index, selected, x, y, width, height):
         c = self.canvas
