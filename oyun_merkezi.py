@@ -152,7 +152,13 @@ class Library:
         self.next_genre_lookup = 0
         self.focus_row = "games"
         self.focus_keys = {"toolbar": "close", "sections": "section:Kütüphane",
-                           "filters": "platform:Tümü", "games": ""}
+                           "filters": "browse-groups", "games": ""}
+        self.overlay = ""
+        self.overlay_index = 0
+        self.overlay_stack = []
+        self.detail_game = None
+        self.screenshot_index = 0
+        self.search_shown = False
         self.discover_games = {}
         self.catalog_results = queue.SimpleQueue()
         self.catalog_loading = False
@@ -179,7 +185,7 @@ class Library:
         root.bind("<Prior>", lambda _: self.shift_group(-1))
         root.bind("<Next>", lambda _: self.shift_group(1))
         root.bind("<Escape>", lambda _: self.escape())
-        root.bind("<Control-f>", lambda _: self.search_entry.focus_set())
+        root.bind("<Control-f>", lambda _: self.open_search())
         for direction in ("left", "right", "up", "down"):
             root.bind(f"<{direction.title()}>",
                       lambda event, direction=direction: self.keyboard_move(event, direction))
@@ -191,7 +197,7 @@ class Library:
 
     def build(self):
         self.search = tk.StringVar()
-        self.view = ConsoleView(self, PLATFORMS, SECTIONS)
+        self.view = ConsoleView(self, SECTIONS)
         self.search_entry = self.view.search
         self.search.trace_add("write", lambda *_: self.apply_filter())
         self.view.set_note("Kütüphane hazırlanıyor…")
@@ -327,6 +333,17 @@ class Library:
         if "menu" in events:
             self.quick_menu()
             return
+        if self.overlay:
+            if "back" in events:
+                self.back_overlay()
+                return
+            for direction in ("up", "down", "left", "right"):
+                if direction in events:
+                    self.navigate(direction)
+                    break
+            if "select" in events:
+                self.activate_focus()
+            return
         for direction in ("up", "down", "left", "right"):
             if direction in events:
                 self.navigate(direction)
@@ -352,7 +369,7 @@ class Library:
         if "next_group" in events:
             self.shift_group(1)
         if "status" in events:
-            self.cycle_status()
+            self.show_overlay("filters")
 
     def apply_filter(self, keep=None):
         term = folded(self.search.get().strip())
@@ -442,6 +459,16 @@ class Library:
         self.choose(self.index + step)
 
     def navigate(self, direction):
+        if self.overlay:
+            if self.overlay == "details" and direction in ("left", "right"):
+                self.step_screenshot(-1 if direction == "left" else 1)
+                return
+            items = self.overlay_items()
+            if items:
+                step = -1 if direction in ("up", "left") else 1
+                self.overlay_index = (self.overlay_index+step) % len(items)
+                self.view.draw()
+            return
         if direction in ("up", "down"):
             row = FOCUS_ROWS.index(self.focus_row)
             self.focus_row = FOCUS_ROWS[max(0, min(len(FOCUS_ROWS)-1, row+(-1 if direction == "up" else 1)))]
@@ -459,6 +486,9 @@ class Library:
             self.view.draw()
 
     def activate_focus(self):
+        if self.overlay:
+            self.use_overlay_item(self.overlay_index)
+            return
         if self.focus_row == "games" and self.visible:
             self.activate()
             return
@@ -486,73 +516,132 @@ class Library:
     def minimize(self):
         self.root.iconify()
 
+    def open_search(self):
+        self.search_shown = True
+        self.view.draw()
+        self.search_entry.focus_set()
+
+    def show_overlay(self, name):
+        if self.overlay and self.overlay != name:
+            self.overlay_stack.append((self.overlay, self.overlay_index))
+        self.overlay = name
+        self.overlay_index = 0
+        if name == "platforms":
+            self.overlay_index = PLATFORMS.index(self.platform)
+        elif name == "groups" and self.group in self.groups:
+            self.overlay_index = list(self.groups).index(self.group)
+        self.view.canvas.focus_set()
+        self.view.draw()
+
+    def back_overlay(self):
+        if self.overlay_stack:
+            self.overlay, self.overlay_index = self.overlay_stack.pop()
+        else:
+            self.overlay = ""
+            self.overlay_index = 0
+        self.view.draw()
+
     def quick_menu(self):
-        created = self.new_dialog("Oyun Merkezi · Menü")
-        if not created:
-            return
-        dialog, close = created
-        frame = tk.Frame(dialog, bg=BG, padx=22, pady=15)
-        frame.pack(fill="both")
-        label(frame, "Menü", 22, bold=True).pack(fill="x", pady=(0, 9))
-        choices = [
-            ("Kütüphane", lambda: self.select_section("Kütüphane")),
-            ("Kurulabilir oyunlar", lambda: self.select_section("Kurulabilir")),
-            ("Mağaza", lambda: self.select_section("Mağaza")),
-            (f"Gruplama   ·   {self.group_mode}", self.toggle_group_mode),
-            (f"Kütüphane filtresi   ·   {self.status}", self.cycle_status),
-            ("Kütüphaneyi yenile", self.refresh),
-            ("Pencere moduna geç" if self.fullscreen else "Tam ekrana geç", self.toggle_fullscreen),
-            ("Küçült", self.minimize),
-            ("Tuş simgeleri   ·   " + self.settings.get("pad_icons", "Xbox"), self.toggle_pad_icons),
-            ("Oyun Merkezi’ni kapat", self.root.destroy),
-        ]
-        active = 0
-        rows = []
+        if self.overlay == "menu":
+            self.back_overlay()
+        else:
+            self.show_overlay("menu")
 
-        def run(command):
-            close()
-            command()
+    def leave_overlay(self, action):
+        self.overlay = ""
+        self.overlay_stack.clear()
+        self.view.draw()
+        action()
 
-        def focus(step=0):
-            nonlocal active
-            active = (active + step) % len(rows)
-            for index, row in enumerate(rows):
-                row.configure(bg=ACCENT if index == active else PANEL,
-                              fg=BG if index == active else TEXT)
+    def use_overlay_item(self, index):
+        items = self.overlay_items()
+        if 0 <= index < len(items):
+            self.overlay_index = index
+            items[index][2]()
 
-        def handle(events):
-            if "up" in events:
-                focus(-1)
-            elif "down" in events:
-                focus(1)
-            if "select" in events:
-                rows[active].invoke()
-            elif "menu" in events:
-                close()
+    def pick_platform(self, platform):
+        self.select_platform(platform)
+        self.back_overlay()
 
-        for caption, command in choices:
-            row = button(frame, caption, lambda command=command: run(command))
-            row.configure(anchor="w", width=31, pady=9)
-            row.pack(fill="x", pady=(0, 5))
-            rows.append(row)
-        label(frame, "↑ ↓  Gezin     A  Seç     B  Geri", 10, MUTED).pack(fill="x", pady=(8, 0))
-        focus()
-        self.dialog_controller = handle
-        for key, event in (("Up", "up"), ("Down", "down"), ("Return", "select")):
-            dialog.bind(f"<{key}>", lambda _, event=event: (handle({event}), "break")[1])
-        dialog.update_idletasks()
-        x = self.root.winfo_rootx() + (self.root.winfo_width()-dialog.winfo_reqwidth())//2
-        y = self.root.winfo_rooty() + (self.root.winfo_height()-dialog.winfo_reqheight())//2
-        dialog.geometry(f"+{max(0,x)}+{max(0,y)}")
-        dialog.focus_set()
+    def overlay_items(self):
+        if self.overlay == "menu":
+            return (
+                ("Filtreler ve gruplama", "", lambda: self.show_overlay("filters")),
+                ("Platform ayarları", "", lambda: self.leave_overlay(self.settings_dialog)),
+                ("Oyun ekle", "", lambda: self.leave_overlay(self.add_dialog)),
+                ("Kütüphaneyi yenile", "", lambda: self.leave_overlay(self.refresh)),
+                ("Ekran modu", "Tam ekran" if self.fullscreen else "Pencere", self.toggle_fullscreen),
+                ("Tuş simgeleri", self.settings.get("pad_icons", "Xbox"), self.toggle_pad_icons),
+                ("Küçült", "", lambda: self.leave_overlay(self.minimize)),
+                ("Oyun Merkezi’ni kapat", "", self.root.destroy),
+            )
+        if self.overlay == "filters":
+            return (
+                ("Gruplama", "Platforma göre" if self.group_mode == "Platform" else "Türe göre",
+                 self.toggle_group_mode),
+                ("Platform", self.platform, lambda: self.show_overlay("platforms")),
+                ("Oyunlar", self.status, self.cycle_status),
+            )
+        if self.overlay == "platforms":
+            return tuple((name, "Seçili" if name == self.platform else "",
+                          lambda name=name: self.pick_platform(name))
+                         for name in PLATFORMS)
+        if self.overlay == "groups":
+            return tuple((name, f"{len(games)} oyun",
+                          lambda name=name: self.leave_overlay(lambda: self.select_group(name)))
+                         for name, games in self.groups.items())
+        if self.overlay == "details":
+            game = self.detail_game
+            if not game:
+                return ()
+            action = game.play if game.installed else game.install
+            info = self.view.art.get(game.key)
+            choices = []
+            if action:
+                choices.append((self.game_action_label(game), "", lambda: self.open(action, game.title)))
+            if game.folder:
+                choices.append(("Klasörü aç", "", lambda: self.open(Action(game.folder), "Oyun klasörü açıldı.")))
+            if info and info.appid:
+                choices.append(("Steam mağazası", "",
+                                lambda: webbrowser.open("https://store.steampowered.com/app/" + info.appid)))
+            if game.platform == "Epic":
+                choices.append(("Epic’te ara", "",
+                                lambda: webbrowser.open("https://store.epicgames.com/browse?q="+quote(game.title))))
+            if any(item["key"] == game.key for item in self.settings.get("manual", [])):
+                choices.append(("Kaydı kaldır", "", lambda: self.leave_overlay(self.remove_manual)))
+            return choices
+        return ()
+
+    def details(self):
+        game = self.selected()
+        if game:
+            self.detail_game = game
+            self.screenshot_index = 0
+            self.view.request(game)
+            self.show_overlay("details")
+
+    def screenshots(self):
+        info = self.view.art.get(self.detail_game.key) if self.detail_game else None
+        if not info:
+            return ()
+        return info.screenshots or ((info.hero,) if info.hero else ())
+
+    def step_screenshot(self, step):
+        gallery = self.screenshots()
+        if gallery:
+            self.screenshot_index = (self.screenshot_index+step) % len(gallery)
+            self.view.draw()
 
     def escape(self):
-        if self.search.get():
+        if self.overlay:
+            self.back_overlay()
+        elif self.search_shown or self.search.get():
+            self.search_shown = False
             self.search.set("")
-            self.root.focus_set()
+            self.view.canvas.focus_set()
         elif self.platform != "Tümü" or self.status != "Hepsi":
             self.platform, self.status = "Tümü", "Hepsi"
-            self.focus_keys["filters"] = "platform:Tümü"
+            self.focus_keys["filters"] = "browse-groups"
             self.apply_filter()
         elif self.section != SECTIONS[0]:
             self.select_section(SECTIONS[0])
@@ -565,7 +654,7 @@ class Library:
             self.platform, self.status = "Tümü", "Hepsi"
             self.group = ""
             self.focus_keys["sections"] = "section:" + section
-            self.focus_keys["filters"] = "platform:Tümü"
+            self.focus_keys["filters"] = "browse-groups"
             self.focus_keys["games"] = ""
             if section == "Mağaza" and not self.catalog_loaded:
                 self.refresh_catalog()
@@ -577,7 +666,6 @@ class Library:
 
     def select_platform(self, platform):
         self.platform = platform
-        self.focus_keys["filters"] = "platform:" + platform
         self.apply_filter()
 
     def cycle_status(self):
@@ -630,103 +718,6 @@ class Library:
 
     def open_store(self, platform):
         self.open(platform_actions()[platform], f"{platform} açılıyor…")
-
-    def details(self):
-        game = self.selected()
-        if not game:
-            return
-        created = self.new_dialog(game.title)
-        if not created:
-            return
-        dialog, close = created
-        width = min(720, self.root.winfo_screenwidth()-72)
-        height = min(645, self.root.winfo_screenheight()-60)
-        dialog.geometry(f"{width}x{height}")
-        body = tk.Frame(dialog, bg=BG, padx=21, pady=14)
-        body.pack(fill="both", expand=True)
-        heading = label(body, game.title, 23, bold=True)
-        heading.configure(wraplength=width-45, justify="left")
-        heading.pack(anchor="w", fill="x")
-        label(body, f"{game.platform}   ·   {'Yüklü' if game.installed else 'Yüklü değil'}", 11, ACCENT).pack(anchor="w")
-        action_row = tk.Frame(body, bg=BG)
-        action_row.pack(side="bottom", fill="x", pady=(8, 0))
-        button(action_row, "Geri", close).pack(side="right")
-        game_action = game.play if game.installed else game.install
-        move_gallery = None
-
-        def handle(events):
-            if "select" in events and game_action:
-                self.activate()
-            elif move_gallery and ("left" in events or "right" in events):
-                move_gallery(-1 if "left" in events else 1)
-
-        self.dialog_controller = handle
-        if game_action:
-            name = self.game_action_label(game)
-            button(action_row, name, lambda: self.open(game_action, game.title + " · " + name),
-                   primary=True).pack(side="left")
-        if game.folder:
-            button(action_row, "Klasörü aç", lambda: self.open(Action(game.folder), "Oyun klasörü açıldı.")).pack(side="left", padx=7)
-        if any(item["key"] == game.key for item in self.settings.get("manual", [])):
-            button(action_row, "Kaydı kaldır", lambda: (self.remove_manual(), close())).pack(side="left", padx=7)
-        description_frame = tk.Frame(body, bg=BG)
-        description_frame.pack(fill="both", expand=True, pady=(11, 0))
-        self.view.request(game)
-
-        def fill():
-            nonlocal move_gallery
-            if self.dialog is not dialog:
-                return
-            info = self.view.art.get(game.key)
-            for child in description_frame.winfo_children():
-                child.destroy()
-            if info is None:
-                label(description_frame, "Oyun bilgileri yükleniyor…", 11, MUTED).pack(anchor="w")
-                dialog.after(200, fill)
-                return
-            gallery = info.screenshots or ((info.hero,) if info.hero else ())
-            if gallery:
-                picture = tk.Label(description_frame, bg=BG, borderwidth=0)
-                picture.pack(fill="x", pady=(0, 5))
-                controls = tk.Frame(description_frame, bg=BG)
-                controls.pack(fill="x", pady=(0, 6))
-                image_count = label(controls, "", 10, MUTED)
-                image_count.pack(side="left")
-                position = 0
-
-                def show(step=0):
-                    nonlocal position
-                    position = (position + step) % len(gallery)
-                    image = self.view.photo(gallery[position], width-42, min(248, int(height*.39)), "detail")
-                    picture.configure(image=image or "")
-                    picture.image = image
-                    image_count.configure(text=f"Ekran görüntüsü   {position+1} / {len(gallery)}"
-                                          if info.screenshots else "Oyun görseli")
-
-                if len(gallery) > 1:
-                    button(controls, "›", lambda: show(1)).pack(side="right", padx=(4, 0))
-                    button(controls, "‹", lambda: show(-1)).pack(side="right")
-                    dialog.bind("<Left>", lambda _: show(-1))
-                    dialog.bind("<Right>", lambda _: show(1))
-                    move_gallery = show
-                show()
-            lines = [("Tür", " / ".join(info.genres)), ("Geliştirici", ", ".join(info.developers)),
-                     ("Steam’deki tarih", info.release)]
-            for title, value in lines:
-                if value:
-                    label(description_frame, f"{title}   {value}", 10, MUTED).pack(anchor="w")
-            words = info.description or "Bu oyun için mağaza açıklaması bulunamadı."
-            text = label(description_frame, words, 11)
-            text.configure(wraplength=width-48, justify="left")
-            text.pack(anchor="w", fill="x", pady=(10, 2))
-            if info.appid:
-                button(action_row, "Steam mağazası",
-                       lambda: webbrowser.open("https://store.steampowered.com/app/" + info.appid)).pack(side="left", padx=7)
-            if game.platform == "Epic":
-                button(action_row, "Epic’te ara",
-                       lambda: webbrowser.open("https://store.epicgames.com/browse?q="+quote(game.title))).pack(side="left", padx=7)
-
-        fill()
 
     def remove_manual(self):
         game = self.selected()
